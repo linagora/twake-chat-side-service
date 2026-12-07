@@ -93,8 +93,8 @@ All required unless a default is given.
 - `LDAP_ORG_ATTRIBUTE` (optional): the attribute that holds the id of the
   organization of the user, read with the directory entry. The analytics no
   longer use it.
-- `LDAP_UID_ATTRIBUTE`: the attribute that holds the Matrix localpart, `uid`
-  by default.
+- `LDAP_UID_ATTRIBUTE`: the attribute searched for the Matrix localpart when
+  no email matches (see [LDAP](#ldap)), `uid` by default.
 - `AMQP_URL` (optional, secret): the RabbitMQ of twake-user-activity, for
   example `amqp://user:secret@rabbitmq:5672`. Without it, the analytics route
   answers 202 and publishes nothing.
@@ -306,8 +306,11 @@ answers 404. Decided in D388 and D398 of the decision log of Twake Chat.
 ## LDAP
 
 One entry per Matrix user, found under `LDAP_BASE` by
-`LDAP_UID_ATTRIBUTE=<localpart>`, with a single `mail`. `twakeWorkspaceUrl`
-(or the older `workspaceUrl`) goes to Meet as `twake_instance` when present.
+`mail=<localpart>@<MATRIX_SERVER_NAME>`, else by
+`LDAP_UID_ATTRIBUTE=<localpart>`, with a single `mail`. The homeserver names a
+user after the email its identity provider gives, whose localpart need not be
+the uid. `twakeWorkspaceUrl` (or the older `workspaceUrl`) goes to Meet as
+`twake_instance` when present.
 
 ## Postgres
 
