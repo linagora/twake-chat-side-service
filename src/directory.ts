@@ -100,13 +100,18 @@ export class Directory {
           ]
         })
 
-        return searchEntries.length === 1 ? searchEntries[0] : undefined
+        return searchEntries
       }
-      const entry =
-        (await search('mail', `${localpart}@${mailDomain}`)) ??
-        (await search(uidAttribute, localpart))
+      const byMail = await search('mail', `${localpart}@${mailDomain}`)
+      // An email held by several entries names nobody, rather than whoever has the uid
+      const entries = byMail.length
+        ? byMail
+        : await search(uidAttribute, localpart)
 
-      return readEntry(entry, orgAttribute)
+      return readEntry(
+        entries.length === 1 ? entries[0] : undefined,
+        orgAttribute
+      )
     } catch (err) {
       throw new UpstreamError(
         'directory',

@@ -9,9 +9,6 @@ const ldap = vi.hoisted(() => ({
 vi.mock('ldapts', async importOriginal => ({
   ...(await importOriginal<typeof import('ldapts')>()),
   Client: class {
-    bind() {
-      return Promise.resolve()
-    }
     unbind() {
       return Promise.resolve()
     }
@@ -39,7 +36,6 @@ describe('Directory', () => {
     ldap.entries = []
   })
 
-  // The homeserver names a user after its email, whose localpart may not be the uid
   it('finds the user whose email is the localpart at the server name', async () => {
     ldap.entries = [{ uid: 'edaniel', mail: 'elodie.daniel@example.org' }]
 
@@ -60,6 +56,16 @@ describe('Directory', () => {
     ldap.entries = [{ uid: 'bob', mail: 'bob@example.org' }]
 
     expect((await directory.entry('carol')).email).toBe(null)
+  })
+
+  it('knows nobody when several entries hold the email', async () => {
+    ldap.entries = [
+      { uid: 'dave1', mail: 'dave@example.org' },
+      { uid: 'dave2', mail: 'dave@example.org' },
+      { uid: 'dave', mail: 'dave.other@example.org' }
+    ]
+
+    expect((await directory.entry('dave')).email).toBe(null)
   })
 })
 

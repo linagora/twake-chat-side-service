@@ -94,7 +94,7 @@ All required unless a default is given.
   organization of the user, read with the directory entry. The analytics no
   longer use it.
 - `LDAP_UID_ATTRIBUTE`: the attribute searched for the Matrix localpart when
-  no email matches (see [LDAP](#ldap)), `uid` by default.
+  no entry holds the email (see [LDAP](#ldap)), `uid` by default.
 - `AMQP_URL` (optional, secret): the RabbitMQ of twake-user-activity, for
   example `amqp://user:secret@rabbitmq:5672`. Without it, the analytics route
   answers 202 and publishes nothing.
