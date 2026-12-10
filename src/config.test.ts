@@ -46,6 +46,19 @@ describe('loadConfig', () => {
     )
   })
 
+  it('reads the token of the Synapse stats, optional', () => {
+    expect(loadConfig(REQUIRED)).not.toHaveProperty('SERVER_STATS_TOKEN')
+    expect(
+      loadConfig({
+        ...REQUIRED,
+        SERVER_STATS_TOKEN: 's3cr3t-0f-the-phone-home'
+      })
+    ).toMatchObject({ SERVER_STATS_TOKEN: 's3cr3t-0f-the-phone-home' })
+    expect(
+      loadConfig({ ...REQUIRED, SERVER_STATS_TOKEN: '' })
+    ).not.toHaveProperty('SERVER_STATS_TOKEN')
+  })
+
   it('receives the events of Synapse with a broker only', () => {
     expect(
       loadConfig({

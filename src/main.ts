@@ -104,7 +104,8 @@ registerAnalytics(server, {
   serverName: config.MATRIX_SERVER_NAME,
   openId,
   publisher: broker ? publisherOn(broker, ANALYTICS_EXCHANGE) : null,
-  rateLimit: new RateLimit(config.ANALYTICS_BATCHES_PER_MINUTE)
+  rateLimit: new RateLimit(config.ANALYTICS_BATCHES_PER_MINUTE),
+  serverStatsToken: config.SERVER_STATS_TOKEN
 })
 if (config.HS_TOKEN && broker) {
   registerTransactions(server, {
