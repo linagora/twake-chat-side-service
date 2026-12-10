@@ -1,4 +1,4 @@
-import { call, readJson } from './upstream.ts'
+import { call, readJson, UpstreamError } from './upstream.ts'
 
 const MODERATOR_POWER_LEVEL = 50
 /** From this room version, the creators hold the power of `m.room.create`, not a level in `m.room.power_levels`. */
@@ -120,6 +120,31 @@ export class Homeserver {
     return typeof joined === 'object' && joined !== null
       ? Object.keys(joined)
       : []
+  }
+
+  /**
+   * Posts a message as the service itself (`as_token`, no `user_id`): it must be in the
+   * room. The transaction id makes a retry the same event. Gives the event id.
+   */
+  async sendMessage(
+    roomId: string,
+    txnId: string,
+    content: Record<string, unknown>
+  ): Promise<string> {
+    const path = `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/send/m.room.message/${encodeURIComponent(txnId)}`
+    const response = await call('homeserver', `${this.#url}${path}`, {
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${this.#asToken}`,
+        'content-type': 'application/json'
+      },
+      body: JSON.stringify(content)
+    })
+    const { event_id: eventId } = await readJson('homeserver', path, response)
+    if (typeof eventId !== 'string') {
+      throw new UpstreamError('homeserver', `${path} answered no event id`)
+    }
+    return eventId
   }
 
   /** The state event as the user sees it (`format=event`, for the sender), null when the room has none. */
