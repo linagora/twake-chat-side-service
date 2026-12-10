@@ -1,4 +1,4 @@
-import { Client, EqualityFilter } from 'ldapts'
+import { Client, EqualityFilter, SubstringFilter } from 'ldapts'
 
 import { UPSTREAM_TIMEOUT_MS, UpstreamError } from './upstream.ts'
 
@@ -8,8 +8,6 @@ export interface DirectorySettings {
   bindDn: string | null
   bindPassword: string
   uidAttribute: string
-  /** The domain of the users' emails: the server name, since the homeserver names a user after its email. */
-  mailDomain: string
   /** The attribute that holds the id of the organization, when the directory has one. */
   orgAttribute?: string
 }
@@ -58,8 +56,9 @@ export function readEntry(
 }
 
 /**
- * The LDAP directory of the Twake Workplace. A Matrix user is the entry whose
- * email is its localpart at `mailDomain`, else the entry of its localpart.
+ * The LDAP directory of the Twake Workplace. A Matrix user is the one entry
+ * whose `uidAttribute` gives its localpart: the local part of the email, at any
+ * domain, when the attribute is `mail`. No other search is tried.
  */
 export class Directory {
   #settings: DirectorySettings
@@ -69,15 +68,8 @@ export class Directory {
   }
 
   async entry(localpart: string): Promise<DirectoryEntry> {
-    const {
-      url,
-      base,
-      bindDn,
-      bindPassword,
-      uidAttribute,
-      mailDomain,
-      orgAttribute
-    } = this.#settings
+    const { url, base, bindDn, bindPassword, uidAttribute, orgAttribute } =
+      this.#settings
     const client = new Client({
       url,
       timeout: UPSTREAM_TIMEOUT_MS,
@@ -87,29 +79,26 @@ export class Directory {
       if (bindDn) {
         await client.bind(bindDn, bindPassword)
       }
-      const search = async (attribute: string, value: string) => {
-        const { searchEntries } = await client.search(base, {
-          scope: 'sub',
-          filter: new EqualityFilter({ attribute, value }),
-          attributes: [
-            'mail',
-            'twakeWorkspaceUrl',
-            'workspaceUrl',
-            'entryUUID',
-            ...(orgAttribute ? [orgAttribute] : [])
-          ]
-        })
-
-        return searchEntries
-      }
-      const byMail = await search('mail', `${localpart}@${mailDomain}`)
-      // An email held by several entries names nobody, rather than whoever has the uid
-      const entries = byMail.length
-        ? byMail
-        : await search(uidAttribute, localpart)
+      const { searchEntries } = await client.search(base, {
+        scope: 'sub',
+        filter:
+          uidAttribute === 'mail'
+            ? new SubstringFilter({
+                attribute: 'mail',
+                initial: `${localpart}@`
+              })
+            : new EqualityFilter({ attribute: uidAttribute, value: localpart }),
+        attributes: [
+          'mail',
+          'twakeWorkspaceUrl',
+          'workspaceUrl',
+          'entryUUID',
+          ...(orgAttribute ? [orgAttribute] : [])
+        ]
+      })
 
       return readEntry(
-        entries.length === 1 ? entries[0] : undefined,
+        searchEntries.length === 1 ? searchEntries[0] : undefined,
         orgAttribute
       )
     } catch (err) {

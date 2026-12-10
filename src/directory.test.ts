@@ -1,9 +1,11 @@
-import type { EqualityFilter } from 'ldapts'
+import type { EqualityFilter, SubstringFilter } from 'ldapts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Directory, readEntry } from './directory.ts'
 
 const ldap = vi.hoisted(() => ({
-  entries: [] as Record<string, string>[]
+  entries: [] as Record<string, string>[],
+  /** Every search the client received, to assert there is exactly one. */
+  searches: [] as unknown[]
 }))
 
 vi.mock('ldapts', async importOriginal => ({
@@ -12,60 +14,120 @@ vi.mock('ldapts', async importOriginal => ({
     unbind() {
       return Promise.resolve()
     }
-    search(_base: string, { filter }: { filter: EqualityFilter }) {
-      return Promise.resolve({
-        searchEntries: ldap.entries.filter(
-          entry => entry[filter.attribute] === filter.value
-        )
-      })
+    search(
+      _base: string,
+      { filter }: { filter: EqualityFilter | SubstringFilter }
+    ) {
+      ldap.searches.push(filter)
+      const matches = (entry: Record<string, string>) => {
+        const held = entry[filter.attribute]
+        if ('value' in filter) {
+          return held === filter.value
+        }
+
+        return held !== undefined && held.startsWith(filter.initial)
+      }
+
+      return Promise.resolve({ searchEntries: ldap.entries.filter(matches) })
     }
   }
 }))
 
 describe('Directory', () => {
-  const directory = new Directory({
+  const settings = {
     url: 'ldap://ldap.example.org',
     base: 'ou=users,dc=example,dc=org',
     bindDn: null,
-    bindPassword: '',
-    uidAttribute: 'uid',
-    mailDomain: 'example.org'
-  })
+    bindPassword: ''
+  }
+  const byUid = new Directory({ ...settings, uidAttribute: 'uid' })
+  const byMail = new Directory({ ...settings, uidAttribute: 'mail' })
 
   beforeEach(() => {
     ldap.entries = []
+    ldap.searches = []
   })
 
-  it('finds the user whose email is the localpart at the server name', async () => {
-    ldap.entries = [{ uid: 'edaniel', mail: 'elodie.daniel@example.org' }]
+  describe('when the localpart is the uid', () => {
+    it('finds the entry whose uid is the localpart', async () => {
+      ldap.entries = [{ uid: 'alice', mail: 'alice.martin@example.org' }]
 
-    expect((await directory.entry('elodie.daniel')).email).toBe(
-      'elodie.daniel@example.org'
-    )
+      expect((await byUid.entry('alice')).email).toBe(
+        'alice.martin@example.org'
+      )
+    })
+
+    it('does not take another entry whose email local part is the localpart', async () => {
+      ldap.entries = [
+        { uid: 'bob', mail: 'alice@example.org' },
+        { uid: 'alice', mail: 'alice.martin@example.org' }
+      ]
+
+      expect((await byUid.entry('alice')).email).toBe(
+        'alice.martin@example.org'
+      )
+    })
+
+    it('knows nobody when no uid is the localpart, even if an email local part is', async () => {
+      ldap.entries = [{ uid: 'bob', mail: 'alice@example.org' }]
+
+      expect((await byUid.entry('alice')).email).toBe(null)
+    })
+
+    it('knows nobody when several entries hold the uid', async () => {
+      ldap.entries = [
+        { uid: 'dave', mail: 'dave1@example.org' },
+        { uid: 'dave', mail: 'dave2@example.org' }
+      ]
+
+      expect((await byUid.entry('dave')).email).toBe(null)
+    })
+
+    it('searches once, even when it finds nobody', async () => {
+      await byUid.entry('carol')
+
+      expect(ldap.searches).toHaveLength(1)
+    })
   })
 
-  it('falls back on the uid when no email matches', async () => {
-    ldap.entries = [{ uid: 'alice', mail: 'alice.martin@elsewhere.org' }]
+  describe('when the localpart is the local part of the email', () => {
+    it('finds the entry by its email local part, whatever its uid', async () => {
+      ldap.entries = [{ uid: 'edaniel', mail: 'elodie.daniel@any-domain.org' }]
 
-    expect((await directory.entry('alice')).email).toBe(
-      'alice.martin@elsewhere.org'
-    )
-  })
+      expect((await byMail.entry('elodie.daniel')).email).toBe(
+        'elodie.daniel@any-domain.org'
+      )
+    })
 
-  it('knows nobody when neither the email nor the uid matches', async () => {
-    ldap.entries = [{ uid: 'bob', mail: 'bob@example.org' }]
+    it('never matches on the uid', async () => {
+      ldap.entries = [{ uid: 'alice', mail: 'alice.martin@x' }]
 
-    expect((await directory.entry('carol')).email).toBe(null)
-  })
+      expect((await byMail.entry('alice')).email).toBe(null)
+    })
 
-  it('knows nobody when several entries hold the email', async () => {
-    ldap.entries = [
-      { uid: 'dave1', mail: 'dave@example.org' },
-      { uid: 'dave2', mail: 'dave@example.org' },
-      { uid: 'dave', mail: 'dave.other@example.org' }
-    ]
+    it('knows nobody when two entries share the local part on two domains', async () => {
+      ldap.entries = [
+        { uid: 'a1', mail: 'sam@one.org' },
+        { uid: 'a2', mail: 'sam@two.org' }
+      ]
 
-    expect((await directory.entry('dave')).email).toBe(null)
+      expect((await byMail.entry('sam')).email).toBe(null)
+    })
+
+    it('does not match a longer local part that starts with the localpart', async () => {
+      ldap.entries = [{ uid: 'a', mail: 'alice@x' }]
+
+      expect((await byMail.entry('ali')).email).toBe(null)
+    })
+
+    it('searches once, whether it finds one entry or nobody', async () => {
+      ldap.entries = [{ uid: 'a', mail: 'alice@x' }]
+      await byMail.entry('alice')
+      expect(ldap.searches).toHaveLength(1)
+
+      await byMail.entry('nobody')
+      expect(ldap.searches).toHaveLength(2)
+    })
   })
 })
 

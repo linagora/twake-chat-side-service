@@ -75,7 +75,6 @@ const directory = new Directory({
   bindDn: config.LDAP_BIND_DN ?? null,
   bindPassword: config.LDAP_BIND_PASSWORD ?? '',
   uidAttribute: config.LDAP_UID_ATTRIBUTE,
-  mailDomain: config.MATRIX_SERVER_NAME,
   ...(config.LDAP_ORG_ATTRIBUTE && { orgAttribute: config.LDAP_ORG_ATTRIBUTE })
 })
 const homeserver = new Homeserver(config.MATRIX_HOMESERVER_URL, config.AS_TOKEN)
