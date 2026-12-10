@@ -123,4 +123,23 @@ describe('CallRooms', () => {
       await unreachable.end()
     }
   })
+
+  describe('matrixRoomOf', () => {
+    it('gives the Matrix room of a Meet room, from any replica', async () => {
+      await first.ensure(ROOM, () => Promise.resolve('meet-9'))
+
+      expect(await second.matrixRoomOf('meet-9')).toBe(ROOM)
+    })
+
+    it('gives null for a Meet room that no Matrix room owns', async () => {
+      expect(await first.matrixRoomOf('meet-unknown')).toBeNull()
+    })
+
+    it('gives null once the link is forgotten', async () => {
+      await first.ensure(ROOM, () => Promise.resolve('meet-9'))
+      await first.forget(ROOM, 'meet-9')
+
+      expect(await first.matrixRoomOf('meet-9')).toBeNull()
+    })
+  })
 })
