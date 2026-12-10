@@ -277,6 +277,61 @@ describe('POST /analytics/events', () => {
     }
   })
 
+  it('publishes the platform of the client, one of web, desktop, mobile', async () => {
+    for (const platform of ['web', 'desktop', 'mobile']) {
+      deps.publisher.publish.mockClear()
+      const response = await post({ ...batch(EVENT), platform })
+
+      expect(response.statusCode, platform).toBe(202)
+      await vi.waitFor(() => {
+        expect(deps.publisher.publish).toHaveBeenCalledTimes(1)
+      })
+      expect(deps.publisher.publish.mock.calls[0]?.[1], platform).toMatchObject(
+        {
+          data: { platform }
+        }
+      )
+    }
+  })
+
+  it("publishes a batch without a platform as web: today's clients keep working", async () => {
+    const response = await post(batch(EVENT))
+
+    expect(response.statusCode).toBe(202)
+    await vi.waitFor(() => {
+      expect(deps.publisher.publish).toHaveBeenCalledTimes(1)
+    })
+    expect(deps.publisher.publish.mock.calls[0]?.[1]).toMatchObject({
+      data: { platform: 'web' }
+    })
+  })
+
+  it('accepts an unknown platform and publishes it as web, never a 400', async () => {
+    for (const platform of [
+      'ios',
+      'android',
+      'tv',
+      '',
+      'Mobile',
+      'DESKTOP',
+      42,
+      null,
+      { os: 'mobile' }
+    ]) {
+      deps.publisher.publish.mockClear()
+      const response = await post({ ...batch(EVENT), platform })
+
+      expect(response.statusCode, JSON.stringify(platform)).toBe(202)
+      await vi.waitFor(() => {
+        expect(deps.publisher.publish).toHaveBeenCalledTimes(1)
+      })
+      expect(
+        deps.publisher.publish.mock.calls[0]?.[1],
+        JSON.stringify(platform)
+      ).toMatchObject({ data: { platform: 'web' } })
+    }
+  })
+
   it('looks nobody up in the directory', async () => {
     await post(batch(EVENT))
 

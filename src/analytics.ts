@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { RabbitMQClient } from '@linagora/rabbitmq-client'
-import type { Logger } from 'pino'
 import { z } from 'zod'
 import { type RateLimit, tokenOf } from './assistants.ts'
+import type { Publisher } from './broker.ts'
 import { corsFor, type HttpServer, matrixError, sendFailure } from './http.ts'
 import { type OpenId, openIdUser } from './openid.ts'
 
 export const ANALYTICS_PATH = '/analytics/events'
 
-const EXCHANGE = 'user-activity'
+/** The bridge declares the exchange (durable topic); the client declares it the same way. */
+export const ANALYTICS_EXCHANGE = 'user-activity'
 const TYPE = 'com.twake.chat.user.active.v1'
 
 /** An event older than this, or further in the future than the skew, is dropped. */
@@ -31,36 +31,25 @@ export interface AnalyticsDeps {
   /** The homeserver whose users are served. */
   serverName: string
   openId: Pick<OpenId, 'userOf'>
-  /** None when the deployment publishes no analytics: the route answers 202 and does nothing. */
+  /**
+   * What reaches the `user-activity` exchange of the bridge. None when the deployment
+   * publishes no analytics: the route answers 202 and does nothing.
+   */
   publisher: Publisher | null
   /** The batches of each user: a 429 past it drops that user's batch only. */
   rateLimit: Pick<RateLimit, 'take'>
   now?: () => number
 }
 
-/** What reaches the `user-activity` exchange of the bridge. */
-export interface Publisher {
-  publish(
-    routingKey: string,
-    event: Record<string, unknown>,
-    messageId: string
-  ): Promise<void>
-}
-
-/** The bridge declares the exchange (durable topic); the client declares it the same way. */
-export function amqpPublisher(url: string, logger: Logger): Publisher {
-  const client = new RabbitMQClient({ url, publishMaxAttempts: 2, logger })
-  return {
-    publish: (routingKey, event, messageId) =>
-      client.publish(EXCHANGE, routingKey, event, { messageId })
-  }
-}
+const PLATFORMS = ['web', 'desktop', 'mobile'] as const
 
 const body = z.object({
   app: z.string().min(1).max(64),
   version: z.string().min(1).max(64),
   /** The random id of a visit: an invalid one is ignored, never a 400. */
   visit: z.uuidv4().optional().catch(undefined),
+  /** The kind of client: an unknown value is read as `web`, never a 400. */
+  platform: z.enum(PLATFORMS).optional().catch('web'),
   events: z.array(z.unknown()).max(MAX_EVENTS)
 })
 
@@ -100,7 +89,7 @@ const cors = corsFor(
  * published as CloudEvents on the exchange of twake-user-activity, which forwards them
  * to PostHog. The browser decides on the consent: the service cannot read the account
  * data. Answers 202 whatever becomes of the events. The CloudEvent carries the optional
- * `visit` of the body (UUID v4) and the `deployment` (the homeserver) among its properties.
+ * `visit` (UUID v4) and `platform` (default `web`) of the body and the `deployment` (the homeserver) among its properties.
  */
 export function registerAnalytics(app: HttpServer, deps: AnalyticsDeps): void {
   let pending = 0
@@ -190,7 +179,7 @@ export function registerAnalytics(app: HttpServer, deps: AnalyticsDeps): void {
               ...(parsed.data.visit && { visit: parsed.data.visit }),
               category: 'foreground',
               action: event.name,
-              platform: 'web',
+              platform: parsed.data.platform ?? 'web',
               properties: {
                 ...scalars(event.properties),
                 ...(event.view && { view: event.view }),

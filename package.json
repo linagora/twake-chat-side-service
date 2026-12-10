@@ -1,6 +1,6 @@
 {
   "name": "twake-chat-side-service",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Matrix application service of Twake Chat that issues the call tokens through Meet, relays the assistants to twake-harness and serves the public pages of the rooms open to all",
   "private": true,
   "license": "AGPL-3.0-only",

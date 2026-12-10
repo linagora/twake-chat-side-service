@@ -94,7 +94,7 @@ export class CallRooms {
 }
 
 /** Postgres answered an error, or its connection failed: both carry a code. */
-function databaseFailure(err: unknown): unknown {
+export function databaseFailure(err: unknown): unknown {
   return err instanceof Error && 'code' in err && typeof err.code === 'string'
     ? new UpstreamError('database', err.message)
     : err

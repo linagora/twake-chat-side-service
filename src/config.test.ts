@@ -19,6 +19,7 @@ describe('loadConfig', () => {
     expect(loadConfig(REQUIRED)).toEqual({
       ...REQUIRED,
       LDAP_UID_ATTRIBUTE: 'uid',
+      ACTIVITY_EXCHANGE: 'activity',
       ASSISTANTS_SCOPE: 'openid',
       ASSISTANTS_REQUESTS_PER_MINUTE: 60,
       ANALYTICS_BATCHES_PER_MINUTE: 60,
@@ -45,6 +46,20 @@ describe('loadConfig', () => {
     )
   })
 
+  it('receives the events of Synapse with a broker only', () => {
+    expect(
+      loadConfig({
+        ...REQUIRED,
+        HS_TOKEN: 'hs',
+        AMQP_URL: 'amqp://rabbitmq:5672',
+        ACTIVITY_EXCHANGE: 'activity-test'
+      })
+    ).toMatchObject({ HS_TOKEN: 'hs', ACTIVITY_EXCHANGE: 'activity-test' })
+    expect(() => loadConfig({ ...REQUIRED, HS_TOKEN: 'hs' })).toThrow(
+      'AMQP_URL: required with HS_TOKEN'
+    )
+  })
+
   it('takes an empty variable as unset', () => {
     expect(loadConfig({ ...REQUIRED, HTTP_PORT: '' }).HTTP_PORT).toBe(8080)
   })
@@ -59,6 +74,16 @@ describe('loadConfig', () => {
     expect(() =>
       loadConfig({ ...REQUIRED, LDAP_BIND_DN: 'cn=admin,dc=example,dc=org' })
     ).toThrow('LDAP_BIND_PASSWORD: required with LDAP_BIND_DN')
+  })
+
+  it('reads the broker of the billing messages, optional', () => {
+    expect(loadConfig(REQUIRED)).not.toHaveProperty('BILLING_AMQP_URL')
+    expect(
+      loadConfig({ ...REQUIRED, BILLING_AMQP_URL: 'amqps://rabbitmq:5671' })
+    ).toMatchObject({ BILLING_AMQP_URL: 'amqps://rabbitmq:5671' })
+    expect(() =>
+      loadConfig({ ...REQUIRED, BILLING_AMQP_URL: 'http://x' })
+    ).toThrow('BILLING_AMQP_URL')
   })
 
   it('serves the assistants with the whole harness only', () => {
