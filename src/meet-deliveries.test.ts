@@ -102,6 +102,11 @@ function post(
 
 const sent = () => deps.homeserver.sendMessage.mock.calls
 
+function must<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error('expected a value')
+  return value
+}
+
 beforeEach(() => {
   deps = fakes()
 })
@@ -171,7 +176,7 @@ describe('POST /meet/deliveries', () => {
         expect(response.json()).toEqual({ event_id: '$sent' })
         expect(deps.callRooms.matrixRoomOf).toHaveBeenCalledWith(MEET_ROOM)
         expect(sent()).toHaveLength(1)
-        const [room, , content] = sent()[0]!
+        const [room, , content] = must(sent()[0])
         expect(room).toBe(MATRIX_ROOM)
         expect(content).toMatchObject({
           msgtype: 'm.notice',
@@ -192,7 +197,7 @@ describe('POST /meet/deliveries', () => {
 
       await post(DELIVERY)
 
-      expect(sent()[0]![2]).toMatchObject({
+      expect(must(sent()[0])[2]).toMatchObject({
         'm.relates_to': { event_id: '$new' }
       })
     })
@@ -202,7 +207,7 @@ describe('POST /meet/deliveries', () => {
 
       await post(DELIVERY)
 
-      expect(sent()[0]![2]).toMatchObject({
+      expect(must(sent()[0])[2]).toMatchObject({
         'm.relates_to': { event_id: '$root' }
       })
     })
@@ -222,7 +227,7 @@ describe('POST /meet/deliveries', () => {
 
       await post(DELIVERY)
 
-      expect(sent()[0]![2]).toMatchObject({
+      expect(must(sent()[0])[2]).toMatchObject({
         'm.relates_to': { event_id: '$root' }
       })
     })
@@ -230,7 +235,7 @@ describe('POST /meet/deliveries', () => {
     it('asks the reader for pages only until a root is found', async () => {
       await post(DELIVERY)
 
-      const enough = deps.reader.messages.mock.calls[0]![1]
+      const enough = must(deps.reader.messages.mock.calls[0])[1]
       expect(enough([chatter('$a', 1)])).toBe(false)
       expect(enough([chatter('$a', 1), root('$r', 2)])).toBe(true)
     })
@@ -243,7 +248,7 @@ describe('POST /meet/deliveries', () => {
 
       expect(response.statusCode).toBe(200)
       expect(sent()).toHaveLength(1)
-      const [room, , content] = sent()[0]!
+      const [room, , content] = must(sent()[0])
       expect(room).toBe(MATRIX_ROOM)
       expect(content.msgtype).toBe('m.notice')
       expect(content).not.toHaveProperty('m.relates_to')
@@ -254,7 +259,7 @@ describe('POST /meet/deliveries', () => {
 
       await post(DELIVERY)
 
-      expect(sent()[0]![2]).toMatchObject({
+      expect(must(sent()[0])[2]).toMatchObject({
         'm.relates_to': { event_id: '$old' }
       })
     })
@@ -264,7 +269,7 @@ describe('POST /meet/deliveries', () => {
     it('gives the kind, the title and the link in the body and in the formatted body', async () => {
       await post({ ...DELIVERY, kind: 'transcript' })
 
-      const content = sent()[0]![2]
+      const content = must(sent()[0])[2]
       expect(content.body).toContain('Weekly sync')
       expect(content.body).toContain(DELIVERY.url)
       expect(content.format).toBe('org.matrix.custom.html')
@@ -280,7 +285,7 @@ describe('POST /meet/deliveries', () => {
         preview: 'We agreed to ship on Friday.'
       })
 
-      const content = sent()[0]![2]
+      const content = must(sent()[0])[2]
       expect(content.body).toContain('We agreed to ship on Friday.')
       expect(content.formatted_body).toContain('We agreed to ship on Friday.')
     })
@@ -292,13 +297,15 @@ describe('POST /meet/deliveries', () => {
         preview: '<script>alert(2)</script>'
       })
 
-      const html = String(sent()[0]![2].formatted_body)
+      const html = String(must(sent()[0])[2].formatted_body)
       expect(html).not.toContain('<img')
       expect(html).not.toContain('<script')
       expect(html).toContain('&lt;img')
       expect(html).toContain('&amp; co')
       // the plain body keeps the words as they are
-      expect(sent()[0]![2].body).toContain('<img src=x onerror=alert(1)> & co')
+      expect(must(sent()[0])[2].body).toContain(
+        '<img src=x onerror=alert(1)> & co'
+      )
     })
 
     it('escapes a quote of the link, so that it cannot leave the attribute', async () => {
@@ -307,7 +314,7 @@ describe('POST /meet/deliveries', () => {
         url: 'https://meet.example.org/r?a="onmouseover="x'
       })
 
-      expect(String(sent()[0]![2].formatted_body)).not.toContain(
+      expect(String(must(sent()[0])[2].formatted_body)).not.toContain(
         '"onmouseover='
       )
     })
@@ -350,8 +357,8 @@ describe('POST /meet/deliveries', () => {
       await post(DELIVERY)
 
       const [first, second] = sent()
-      expect(first![1]).toMatch(/^[\w-]+$/)
-      expect(second![1]).toBe(first![1])
+      expect(must(first)[1]).toMatch(/^[\w-]+$/)
+      expect(must(second)[1]).toBe(must(first)[1])
     })
 
     it.each([
@@ -364,7 +371,7 @@ describe('POST /meet/deliveries', () => {
       await post({ ...DELIVERY, ...change })
 
       const [first, second] = sent()
-      expect(second![1]).not.toBe(first![1])
+      expect(must(second)[1]).not.toBe(must(first)[1])
     })
 
     it('does not change the transaction id with the title or the preview Meet may reword', async () => {
@@ -372,7 +379,7 @@ describe('POST /meet/deliveries', () => {
       await post({ ...DELIVERY, title: 'Renamed', preview: 'new words' })
 
       const [first, second] = sent()
-      expect(second![1]).toBe(first![1])
+      expect(must(second)[1]).toBe(must(first)[1])
     })
   })
 
