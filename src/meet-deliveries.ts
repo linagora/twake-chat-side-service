@@ -118,7 +118,7 @@ export function registerMeetDeliveries(
     const context: { room?: string } = {}
     try {
       const eventId = await deliver(body.data, deps, context)
-      if (eventId === null) return reply.code(204).send()
+      if (eventId === null) return await reply.code(204).send()
       request.log.info({ ...context, kind: body.data.kind }, 'delivery posted')
       return { event_id: eventId }
     } catch (err) {
