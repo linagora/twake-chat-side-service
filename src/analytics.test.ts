@@ -62,7 +62,8 @@ let deps = fakes()
 function post(
   payload: unknown,
   overrides: Partial<AnalyticsDeps> = {},
-  headers: Record<string, string> = HEADERS
+  headers: Record<string, string> = HEADERS,
+  url = '/analytics/events'
 ) {
   const server = createServer({
     logger: pino({ level: 'silent' }),
@@ -75,7 +76,7 @@ function post(
   } as AnalyticsDeps)
   return server.inject({
     method: 'POST',
-    url: '/analytics/events',
+    url,
     headers,
     payload: payload as Record<string, unknown>
   })
@@ -585,6 +586,45 @@ describe('POST /analytics/events', () => {
       method: 'OPTIONS',
       url: '/analytics/events'
     })
+
+    expect(response.statusCode).toBe(204)
+    expect(response.headers['access-control-allow-origin']).toBe('*')
+  })
+})
+
+/** Content blockers (EasyPrivacy `/analytics/event`) block the old path: same route, neutral name. */
+describe('POST /activity/events', () => {
+  const PATH = '/activity/events'
+
+  it('answers 202 and publishes the batch like the old path', async () => {
+    const response = await post(batch(EVENT), {}, HEADERS, PATH)
+
+    expect(response.statusCode).toBe(202)
+    await vi.waitFor(() => {
+      expect(deps.publisher.publish).toHaveBeenCalledTimes(1)
+    })
+    expect(deps.publisher.publish.mock.calls[0]?.[1]).toMatchObject({
+      type: 'com.twake.chat.user.active.v1',
+      data: { action: 'message_sent', platform: 'web' }
+    })
+  })
+
+  it('refuses a request without a valid OpenID token', async () => {
+    expect((await post(batch(EVENT), {}, {}, PATH)).statusCode).toBe(401)
+    expect(deps.publisher.publish).not.toHaveBeenCalled()
+  })
+
+  it('refuses an invalid body', async () => {
+    expect((await post({}, {}, HEADERS, PATH)).statusCode).toBe(400)
+  })
+
+  it('answers the preflight of the browsers', async () => {
+    const server = createServer({
+      logger: pino({ level: 'silent' }),
+      isReady: () => Promise.resolve(true)
+    })
+    registerAnalytics(server, { ...deps, directory } as AnalyticsDeps)
+    const response = await server.inject({ method: 'OPTIONS', url: PATH })
 
     expect(response.statusCode).toBe(204)
     expect(response.headers['access-control-allow-origin']).toBe('*')
