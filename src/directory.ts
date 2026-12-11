@@ -1,4 +1,4 @@
-import { Client, EqualityFilter } from 'ldapts'
+import { Client, EqualityFilter, SubstringFilter } from 'ldapts'
 
 import { UPSTREAM_TIMEOUT_MS, UpstreamError } from './upstream.ts'
 
@@ -55,7 +55,11 @@ export function readEntry(
   }
 }
 
-/** The LDAP directory of the Twake Workplace, where each Matrix user is the entry of its localpart. */
+/**
+ * The LDAP directory of the Twake Workplace. A Matrix user is the one entry
+ * whose `uidAttribute` gives its localpart: the local part of the email, at any
+ * domain, when the attribute is `mail`. No other search is tried.
+ */
 export class Directory {
   #settings: DirectorySettings
 
@@ -63,7 +67,7 @@ export class Directory {
     this.#settings = settings
   }
 
-  async entry(uid: string): Promise<DirectoryEntry> {
+  async entry(localpart: string): Promise<DirectoryEntry> {
     const { url, base, bindDn, bindPassword, uidAttribute, orgAttribute } =
       this.#settings
     const client = new Client({
@@ -77,7 +81,13 @@ export class Directory {
       }
       const { searchEntries } = await client.search(base, {
         scope: 'sub',
-        filter: new EqualityFilter({ attribute: uidAttribute, value: uid }),
+        filter:
+          uidAttribute === 'mail'
+            ? new SubstringFilter({
+                attribute: 'mail',
+                initial: `${localpart}@`
+              })
+            : new EqualityFilter({ attribute: uidAttribute, value: localpart }),
         attributes: [
           'mail',
           'twakeWorkspaceUrl',
@@ -86,9 +96,11 @@ export class Directory {
           ...(orgAttribute ? [orgAttribute] : [])
         ]
       })
-      const [entry] = searchEntries.length === 1 ? searchEntries : []
 
-      return readEntry(entry, orgAttribute)
+      return readEntry(
+        searchEntries.length === 1 ? searchEntries[0] : undefined,
+        orgAttribute
+      )
     } catch (err) {
       throw new UpstreamError(
         'directory',
