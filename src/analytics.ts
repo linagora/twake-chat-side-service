@@ -12,7 +12,14 @@ import {
 } from './http.ts'
 import { type OpenId, openIdUser } from './openid.ts'
 
-export const ANALYTICS_PATH = '/analytics/events'
+/**
+ * `/activity/events`, the path of Twake Chat: content blockers drop `/analytics/event`
+ * (EasyPrivacy). `/analytics/events` stays for the clients already deployed.
+ */
+export const ANALYTICS_PATHS = [
+  '/activity/events',
+  '/analytics/events'
+] as const
 
 /** The bridge declares the exchange (durable topic); the client declares it the same way. */
 export const ANALYTICS_EXCHANGE = 'user-activity'
@@ -196,75 +203,77 @@ export function registerAnalytics(app: HttpServer, deps: AnalyticsDeps): void {
       })
     return true
   }
-  app.options(ANALYTICS_PATH, { onSend: cors }, (_request, reply) =>
-    reply.code(204).send()
-  )
-  app.post(ANALYTICS_PATH, { onSend: cors }, async (request, reply) => {
-    let user: string
-    try {
-      user = await openIdUser(deps.openId, deps.serverName, tokenOf(request))
-    } catch (err) {
-      return sendFailure(reply, err, {
-        refused: 'analytics refused',
-        fields: {}
-      })
-    }
-    const waitMs = deps.rateLimit.take(user)
-    if (waitMs !== null) {
-      request.log.debug({ user }, 'analytics batch limited')
-      return reply
-        .code(429)
-        .header('retry-after', String(Math.ceil(waitMs / 1000)))
-        .send({
-          ...matrixError('M_LIMIT_EXCEEDED', 'Too many requests'),
-          retry_after_ms: waitMs
+  for (const path of ANALYTICS_PATHS) {
+    app.options(path, { onSend: cors }, (_request, reply) =>
+      reply.code(204).send()
+    )
+    app.post(path, { onSend: cors }, async (request, reply) => {
+      let user: string
+      try {
+        user = await openIdUser(deps.openId, deps.serverName, tokenOf(request))
+      } catch (err) {
+        return sendFailure(reply, err, {
+          refused: 'analytics refused',
+          fields: {}
         })
-    }
-    const parsed = body.safeParse(request.body)
-    if (!parsed.success) {
-      const fields = parsed.error.issues.map(
-        issue => issue.path.join('.') || 'body'
-      )
-      return reply
-        .code(400)
-        .send(matrixError('M_INVALID_PARAM', `Invalid ${fields.join(', ')}`))
-    }
-    const { publisher } = deps
-    const localpart = user.slice(1, user.indexOf(':'))
-    if (!publisher || BOT.test(localpart)) return reply.code(202).send()
-
-    const now = (deps.now ?? Date.now)()
-    const events = parsed.data.events.flatMap(raw => {
-      const checked = event.safeParse(raw)
-      if (!checked.success) return []
-      const age = now - Date.parse(checked.data.at)
-      return age <= MAX_AGE_MS && age >= -MAX_SKEW_MS ? [checked.data] : []
-    })
-    const dropped = parsed.data.events.length - events.length
-    if (dropped > 0)
-      request.log.warn({ user, dropped }, 'analytics events dropped')
-    // Anonymous: the event carries nothing of the user.
-    for (const [index, event] of events.entries()) {
-      const sent = enqueue(publisher, request.log, event.at, {
-        ...(parsed.data.visit && { visit: parsed.data.visit }),
-        category: 'foreground',
-        action: event.name,
-        platform: parsed.data.platform ?? 'web',
-        properties: {
-          ...scalars(event.properties),
-          ...(event.view && { view: event.view }),
-          appVersion: parsed.data.version,
-          // After the client properties: the server wins.
-          deployment: deps.serverName
-        }
-      })
-      if (!sent) {
-        lost += events.length - index
-        break
       }
-    }
-    return reply.code(202).send()
-  })
+      const waitMs = deps.rateLimit.take(user)
+      if (waitMs !== null) {
+        request.log.debug({ user }, 'analytics batch limited')
+        return reply
+          .code(429)
+          .header('retry-after', String(Math.ceil(waitMs / 1000)))
+          .send({
+            ...matrixError('M_LIMIT_EXCEEDED', 'Too many requests'),
+            retry_after_ms: waitMs
+          })
+      }
+      const parsed = body.safeParse(request.body)
+      if (!parsed.success) {
+        const fields = parsed.error.issues.map(
+          issue => issue.path.join('.') || 'body'
+        )
+        return reply
+          .code(400)
+          .send(matrixError('M_INVALID_PARAM', `Invalid ${fields.join(', ')}`))
+      }
+      const { publisher } = deps
+      const localpart = user.slice(1, user.indexOf(':'))
+      if (!publisher || BOT.test(localpart)) return reply.code(202).send()
+
+      const now = (deps.now ?? Date.now)()
+      const events = parsed.data.events.flatMap(raw => {
+        const checked = event.safeParse(raw)
+        if (!checked.success) return []
+        const age = now - Date.parse(checked.data.at)
+        return age <= MAX_AGE_MS && age >= -MAX_SKEW_MS ? [checked.data] : []
+      })
+      const dropped = parsed.data.events.length - events.length
+      if (dropped > 0)
+        request.log.warn({ user, dropped }, 'analytics events dropped')
+      // Anonymous: the event carries nothing of the user.
+      for (const [index, event] of events.entries()) {
+        const sent = enqueue(publisher, request.log, event.at, {
+          ...(parsed.data.visit && { visit: parsed.data.visit }),
+          category: 'foreground',
+          action: event.name,
+          platform: parsed.data.platform ?? 'web',
+          properties: {
+            ...scalars(event.properties),
+            ...(event.view && { view: event.view }),
+            appVersion: parsed.data.version,
+            // After the client properties: the server wins.
+            deployment: deps.serverName
+          }
+        })
+        if (!sent) {
+          lost += events.length - index
+          break
+        }
+      }
+      return reply.code(202).send()
+    })
+  }
   const { serverStatsToken } = deps
   if (!serverStatsToken) return
   // Synapse sends no authorization: the secret is in the path, and a wrong one looks absent.

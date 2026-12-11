@@ -66,7 +66,8 @@ override must keep the `--import`, or Sentry gets nothing.
   the ingress is required before they are exposed.
 - `POST /analytics/server-stats/<token>`: the usage stats of Synapse, without
   OpenID (see [Analytics](#analytics)).
-- `POST /analytics/events`: the product analytics of Twake Chat (see
+- `POST /activity/events` (and its former name `/analytics/events`, which
+  content blockers drop): the product analytics of Twake Chat (see
   [Analytics](#analytics)), with the OpenID token like the routes above.
 - `GET /features`: whether Twake Chat offers the Scribe to the user (see
   [Scribe](#scribe)), with the OpenID token like the routes above.
@@ -255,7 +256,8 @@ To serve them:
 
 ## Analytics
 
-`POST /analytics/events` takes the batches of events that Twake Chat collects
+`POST /activity/events` (or `/analytics/events`, kept for the clients already
+deployed; EasyPrivacy blocks `/analytics/event`) takes the batches of events that Twake Chat collects
 (`{ app, version, visit?, platform?, events: [{ name, properties, view?, at }] }`, at most 200
 events; `platform` is `web`, `desktop` or `mobile`, `web` when missing or unknown; the precise system goes in the event properties, e.g. `os`) and publishes each as a CloudEvent `com.twake.chat.user.active.v1` on
 the `user-activity` exchange, where twake-user-activity forwards it to PostHog.
