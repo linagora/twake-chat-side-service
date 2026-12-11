@@ -118,4 +118,15 @@ describe('loadConfig', () => {
       loadConfig({ ...REQUIRED, PUBLIC_PAGES_URL: 'https://pages.example.org' })
     ).toThrow('CHAT_URL: required with the others')
   })
+
+  it('delivers what Meet produces with a shared secret, optional, never empty', () => {
+    expect(loadConfig(REQUIRED)).not.toHaveProperty('MEET_DELIVERIES_SECRET')
+    expect(
+      loadConfig({ ...REQUIRED, MEET_DELIVERIES_SECRET: 'shared' })
+    ).toMatchObject({ MEET_DELIVERIES_SECRET: 'shared' })
+    // an empty variable counts as unset, so the route stays off
+    expect(
+      loadConfig({ ...REQUIRED, MEET_DELIVERIES_SECRET: '' })
+    ).not.toHaveProperty('MEET_DELIVERIES_SECRET')
+  })
 })

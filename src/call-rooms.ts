@@ -83,6 +83,17 @@ export class CallRooms {
     }
   }
 
+  /** The Matrix room of a Meet room, null when none owns it. */
+  async matrixRoomOf(meetRoomId: string): Promise<string | null> {
+    try {
+      const [row] = await this.#sql<{ matrix_room_id: string }[]>`
+        select matrix_room_id from call_rooms where meet_room_id = ${meetRoomId}`
+      return row?.matrix_room_id ?? null
+    } catch (err) {
+      throw databaseFailure(err)
+    }
+  }
+
   async #find(
     sql: postgres.Sql | postgres.TransactionSql,
     matrixRoomId: string

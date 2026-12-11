@@ -20,6 +20,7 @@ import { Homeserver } from './homeserver.ts'
 import { createServer } from './http.ts'
 import { handleSignals } from './lifecycle.ts'
 import { Meet } from './meet.ts'
+import { registerMeetDeliveries } from './meet-deliveries.ts'
 import { OpenId } from './openid.ts'
 import { registerPublicPages } from './public-pages.ts'
 import { RoomReader } from './room-reader.ts'
@@ -144,6 +145,14 @@ registerFeatures(server, {
   directory,
   plans: scribePlans
 })
+if (config.MEET_DELIVERIES_SECRET) {
+  registerMeetDeliveries(server, {
+    secret: config.MEET_DELIVERIES_SECRET,
+    callRooms,
+    reader: new RoomReader(config.MATRIX_HOMESERVER_URL, config.AS_TOKEN),
+    homeserver
+  })
+}
 const { PUBLIC_PAGES_URL: publicUrl, CHAT_URL: chatUrl } = config
 if (publicUrl && chatUrl) {
   registerPublicPages(server, {

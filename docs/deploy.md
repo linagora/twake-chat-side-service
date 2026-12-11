@@ -75,6 +75,18 @@ override must keep the `--import`, or Sentry gets nothing.
   Synapse alone with the `hs_token` (see [Activity](#activity)). Served with
   `HS_TOKEN` only. It shares the port of the public routes: the ingress must
   not route `/_matrix/app/` to the service.
+- `POST /meet/deliveries`: what Meet produces after a call, sent by Meet alone
+  with `Authorization: Bearer <MEET_DELIVERIES_SECRET>`. Body: `meet_room_id`,
+  `kind` (`recording`, `transcript` or `summary`), `title`, `url` (http or
+  https), and an optional `preview`. The service posts a notice in the thread
+  of the latest call of the Matrix room (the message marked
+  `app.twake.chat.call_thread`, whatever its age), or in the room when it has
+  no such thread. Answers `200 {event_id}`, `204` and nothing posted in an
+  encrypted room, `404` for a Meet room no Matrix room owns, `401` for a wrong
+  secret, `502` when the homeserver fails or refuses. The service account
+  must be in the room: a refusal is logged with the room id, never worked
+  around. Served with `MEET_DELIVERIES_SECRET` only, else 404. A delivery
+  sent again is one message (transaction id from room, kind and link).
 - Liveness: `GET /health/live`.
 - Readiness: `GET /health/ready`, 503 while Postgres does not answer within
   2 seconds.
@@ -112,6 +124,8 @@ All required unless a default is given.
 - `HS_TOKEN` (optional, secret): the `hs_token` of the registration, to receive
   the events of Synapse and publish the [activity](#activity). It needs
   `AMQP_URL`. Without it, the transactions route answers 404.
+- `MEET_DELIVERIES_SECRET` (optional, secret): the shared secret Meet sends to
+  `POST /meet/deliveries`. Without it, that route answers 404.
 - `ACTIVITY_EXCHANGE`: the exchange of the activity, `activity` by default.
 - `BILLING_AMQP_URL` (optional, secret): the RabbitMQ of the Cloudery. With
   it, the Scribe follows the plan of each user; without it, every user gets

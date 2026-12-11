@@ -56,7 +56,7 @@ const TEXTS = {
 export const langOf = (acceptLanguage: string | undefined): 'en' | 'fr' =>
   /^\s*fr\b/i.test(acceptLanguage ?? '') ? 'fr' : 'en'
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
