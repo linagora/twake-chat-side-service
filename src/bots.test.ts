@@ -32,6 +32,8 @@ type Homeserver = Pick<
   | 'deactivate'
   | 'createControlRoom'
   | 'setName'
+  | 'backupVersion'
+  | 'masterKey'
 >
 
 let testDb: TestDb
@@ -76,6 +78,10 @@ function fakes() {
     createControlRoom: vi.fn<Homeserver['createControlRoom']>(() =>
       Promise.resolve('!control:example.org')
     ),
+    backupVersion: vi.fn<Homeserver['backupVersion']>(() =>
+      Promise.resolve('v1')
+    ),
+    masterKey: vi.fn<Homeserver['masterKey']>(() => Promise.resolve('MASTER')),
     setName: vi.fn<Homeserver['setName']>((roomId, userId, name) => {
       log.push(`setName ${roomId} ${userId} ${name}`)
       return Promise.resolve()
@@ -645,5 +651,114 @@ describe('POST /_twake/bots/owner-deactivated', () => {
 
       expect(response.statusCode).toBe(204)
     }
+  })
+})
+
+describe('the state of the bot an agent token records', () => {
+  const issue = () =>
+    ask('POST', path(ALICE_BOT('helper'), '/agent'), { identityReady: true })
+
+  beforeEach(async () => {
+    await create('helper')
+    log.length = 0
+  })
+
+  it('records the key backup version, the master key and the AGENT device before handing the token over', async () => {
+    deps.homeserver.backupVersion.mockResolvedValue('v7')
+    deps.homeserver.masterKey.mockResolvedValue('MASTERPUB')
+
+    expect((await issue()).statusCode).toBe(201)
+
+    expect(deps.homeserver.backupVersion).toHaveBeenCalledWith(
+      ALICE_BOT('helper')
+    )
+    expect(deps.homeserver.masterKey).toHaveBeenCalledWith(ALICE_BOT('helper'))
+    expect((await store.find(ALICE_BOT('helper')))?.expected).toEqual({
+      backupVersion: 'v7',
+      masterKey: 'MASTERPUB',
+      agentDeviceId: 'AGENT'
+    })
+  })
+
+  it('refuses with APP.TWAKE.BOT_IDENTITY_NOT_READY, and hands over no token, while the bot has no key backup', async () => {
+    deps.homeserver.backupVersion.mockResolvedValue(null)
+
+    const response = await issue()
+
+    expect([response.statusCode, errcode(response)]).toEqual([
+      409,
+      'APP.TWAKE.BOT_IDENTITY_NOT_READY'
+    ])
+    expect(response.body).not.toContain('syt_')
+    expect(log).toEqual([])
+    expect((await store.find(ALICE_BOT('helper')))?.expected).toBeNull()
+  })
+
+  it('refuses with APP.TWAKE.BOT_IDENTITY_NOT_READY while the bot has no master key', async () => {
+    deps.homeserver.masterKey.mockResolvedValue(null)
+
+    const response = await issue()
+
+    expect([response.statusCode, errcode(response)]).toEqual([
+      409,
+      'APP.TWAKE.BOT_IDENTITY_NOT_READY'
+    ])
+    expect(log).toEqual([])
+  })
+
+  it('answers 502 when the homeserver cannot say, and hands over no token', async () => {
+    deps.homeserver.backupVersion.mockRejectedValue(
+      new UpstreamError('homeserver', 'down')
+    )
+
+    expect((await issue()).statusCode).toBe(502)
+    expect(log).toEqual([])
+  })
+
+  it('shows a suspended bot with its status and reason, an active one as before', async () => {
+    await create('other', 'Other')
+    await issue()
+    await store.suspend(ALICE_BOT('helper'), 'unknown_device')
+
+    expect((await ask('GET', '/bots')).json()).toEqual([
+      {
+        userId: ALICE_BOT('helper'),
+        name: 'Helper',
+        status: 'suspended',
+        suspendedReason: 'unknown_device'
+      },
+      { userId: ALICE_BOT('other'), name: 'Other' }
+    ])
+  })
+
+  it('makes a suspended bot active again with a new agent token and a fresh snapshot', async () => {
+    await issue()
+    await store.suspend(ALICE_BOT('helper'), 'identity_changed')
+    deps.homeserver.backupVersion.mockResolvedValue('v2')
+    deps.homeserver.masterKey.mockResolvedValue('NEWPUB')
+
+    expect((await issue()).statusCode).toBe(201)
+
+    expect((await ask('GET', '/bots')).json()).toEqual([
+      { userId: ALICE_BOT('helper'), name: 'Helper' }
+    ])
+    expect((await store.find(ALICE_BOT('helper')))?.expected).toEqual({
+      backupVersion: 'v2',
+      masterKey: 'NEWPUB',
+      agentDeviceId: 'AGENT'
+    })
+  })
+
+  it('keeps a suspended bot suspended when the new token is refused', async () => {
+    await issue()
+    await store.suspend(ALICE_BOT('helper'), 'backup_changed')
+    deps.homeserver.backupVersion.mockResolvedValue(null)
+
+    expect((await issue()).statusCode).toBe(409)
+
+    expect(await store.find(ALICE_BOT('helper'))).toMatchObject({
+      status: 'suspended',
+      suspendedReason: 'backup_changed'
+    })
   })
 })

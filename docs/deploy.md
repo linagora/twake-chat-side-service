@@ -456,6 +456,19 @@ after their email, and `uid` where it uses the username. One entry is the
 user; none or several, nobody. `twakeWorkspaceUrl` (or the older
 `workspaceUrl`) goes to Meet as `twake_instance` when present.
 
+## Bots
+
+A bot gets its AGENT token (`POST /bots/<userId>/agent`) only once it has a key
+backup and a master cross-signing key; the service then records both and the
+AGENT device. Every 60 s it compares each such bot with that record, through
+the Matrix API alone: a changed master key (`identity_changed`), a changed or
+missing backup (`backup_changed`) or a device that is neither SUPERVISION nor
+the recorded AGENT (`unknown_device`) suspends the bot, deleting its AGENT and
+unknown devices. `GET /bots` then lists it with `status: "suspended"` and
+`suspendedReason`; a new AGENT token, once it is ready again, reactivates it.
+
+Nothing is watched without the `BOTS_*` variables.
+
 ## Postgres
 
 A database of its own. The service creates its tables, `call_rooms` (the Meet

@@ -8,6 +8,9 @@ export interface BotsHomeserverSettings {
   fetch?: typeof fetch
 }
 
+export const SUPERVISION = 'SUPERVISION'
+export const AGENT = 'AGENT'
+
 const localpartOf = (userId: string) => userId.slice(1, userId.indexOf(':'))
 
 /** What a bot is made of, asked of the homeserver with the `as_token` of the registration of the bots: the Matrix API only, never the admin one. */
@@ -72,6 +75,32 @@ export class BotsHomeserver {
           String((device as { device_id: unknown }).device_id)
         )
       : []
+  }
+
+  /** The version of the key backup of the bot, none while it has no backup. */
+  async backupVersion(userId: string): Promise<string | null> {
+    const response = await this.#send('GET', '/room_keys/version', {
+      query: { user_id: userId }
+    })
+    if (response.status === 404) return null
+    const { version } = await readJson(
+      'homeserver',
+      '/room_keys/version',
+      response
+    )
+    return typeof version === 'string' ? version : null
+  }
+
+  /** The public master cross-signing key of the bot, none while it has none. */
+  async masterKey(userId: string): Promise<string | null> {
+    const { master_keys: masters } = await this.#json('POST', '/keys/query', {
+      query: { user_id: userId },
+      body: { device_keys: { [userId]: [] } }
+    })
+    const keys = (
+      masters as Record<string, { keys?: Record<string, string> }> | undefined
+    )?.[userId]?.keys
+    return Object.values(keys ?? {})[0] ?? null
   }
 
   async deactivate(userId: string): Promise<void> {

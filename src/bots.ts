@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { RateLimit } from './assistants.ts'
 import type { Bots } from './bots-store.ts'
-import type { BotsHomeserver } from './bots-homeserver.ts'
+import { AGENT, type BotsHomeserver, SUPERVISION } from './bots-homeserver.ts'
 import type { Directory } from './directory.ts'
 import { corsFor, type HttpServer, matrixError, sendFailure } from './http.ts'
 import { Refusal } from './openid.ts'
@@ -25,6 +25,8 @@ export interface BotsDeps {
     | 'deactivate'
     | 'createControlRoom'
     | 'setName'
+    | 'backupVersion'
+    | 'masterKey'
   > | null
   /** The `hs_token` of the registration of the bots, which Synapse calls the hook with. */
   hsToken: string | null
@@ -40,8 +42,6 @@ interface Call {
 }
 
 const QUOTA = 5
-const SUPERVISION = 'SUPERVISION'
-const AGENT = 'AGENT'
 
 const cors = corsFor('GET, POST, PUT, DELETE', 'authorization, content-type')
 
@@ -183,6 +183,22 @@ async function giveAgent(deps: BotsDeps, call: Call): Promise<FastifyReply> {
       'The encryption identity of the bot is not ready'
     )
   }
+  const [backupVersion, masterKey] = await Promise.all([
+    call.homeserver.backupVersion(userId),
+    call.homeserver.masterKey(userId)
+  ])
+  if (!backupVersion || !masterKey) {
+    throw refuse(
+      409,
+      'APP.TWAKE.BOT_IDENTITY_NOT_READY',
+      'The bot has no key backup or no master key yet'
+    )
+  }
+  await deps.bots.snapshot(userId, {
+    backupVersion,
+    masterKey,
+    agentDeviceId: AGENT
+  })
   await call.homeserver.deleteDevice(userId, AGENT)
   return call.reply.code(201).send(await call.homeserver.login(userId, AGENT))
 }

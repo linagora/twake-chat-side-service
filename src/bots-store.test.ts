@@ -5,6 +5,11 @@ import { createTestDb, type TestDb } from './testing.ts'
 
 const ALICE = '@alice:example.org'
 const BOB = '@bob:example.org'
+const EXPECTED = {
+  backupVersion: '3',
+  masterKey: 'MASTERPUB',
+  agentDeviceId: 'AGENT'
+}
 const bot = (owner: string, slug: string) => ({
   userId: `@bot.${owner.slice(1, owner.indexOf(':'))}.${slug}:example.org`,
   owner,
@@ -115,5 +120,124 @@ describe('Bots', () => {
     expect(made).toBe(1)
     expect(new Set(rooms)).toEqual(new Set(['!control-1:example.org']))
     expect(await bots.controlRoom(create)).toBe('!control-1:example.org')
+  })
+})
+
+describe('Bots supervision', () => {
+  let testDb: TestDb
+  let pool: postgres.Sql
+  let bots: Bots
+  const HELPER = '@bot.alice.helper:example.org'
+
+  beforeAll(async () => {
+    testDb = await createTestDb()
+    pool = postgres(testDb.url)
+    bots = new Bots(pool)
+    await bots.migrate()
+  })
+
+  beforeEach(async () => {
+    await pool`truncate bots, bots_control`
+    await bots.add(bot(ALICE, 'helper'), 5)
+  })
+
+  afterAll(async () => {
+    await pool.end()
+    await testDb.drop()
+  })
+
+  it('starts active and unwatched: nothing expected until an agent token is issued', async () => {
+    expect(await bots.find(HELPER)).toMatchObject({
+      status: 'active',
+      suspendedReason: null,
+      expected: null
+    })
+    expect(await bots.watched()).toEqual([])
+  })
+
+  it('records the state a bot is expected to keep, and watches it', async () => {
+    await bots.snapshot(HELPER, EXPECTED)
+
+    expect(await bots.find(HELPER)).toMatchObject({
+      status: 'active',
+      expected: EXPECTED
+    })
+    expect((await bots.watched()).map(b => b.userId)).toEqual([HELPER])
+  })
+
+  it('keeps the last snapshot only', async () => {
+    await bots.snapshot(HELPER, EXPECTED)
+    await bots.snapshot(HELPER, { ...EXPECTED, backupVersion: '4' })
+
+    expect((await bots.find(HELPER))?.expected).toEqual({
+      ...EXPECTED,
+      backupVersion: '4'
+    })
+  })
+
+  it('suspends with a reason once, and the second suspension changes nothing', async () => {
+    await bots.snapshot(HELPER, EXPECTED)
+
+    expect(await bots.suspend(HELPER, 'unknown_device')).toBe(true)
+    expect(await bots.suspend(HELPER, 'backup_changed')).toBe(false)
+
+    expect(await bots.find(HELPER)).toMatchObject({
+      status: 'suspended',
+      suspendedReason: 'unknown_device'
+    })
+    expect(await bots.watched()).toEqual([])
+  })
+
+  it('takes a new snapshot as the end of a suspension', async () => {
+    await bots.snapshot(HELPER, EXPECTED)
+    await bots.suspend(HELPER, 'identity_changed')
+
+    await bots.snapshot(HELPER, { ...EXPECTED, masterKey: 'NEWPUB' })
+
+    expect(await bots.find(HELPER)).toMatchObject({
+      status: 'active',
+      suspendedReason: null,
+      expected: { ...EXPECTED, masterKey: 'NEWPUB' }
+    })
+    expect((await bots.watched()).map(b => b.userId)).toEqual([HELPER])
+  })
+
+  it('lists an active bot as before and a suspended one with its status and reason', async () => {
+    await bots.add(bot(ALICE, 'other'), 5)
+    await bots.snapshot(HELPER, EXPECTED)
+    await bots.suspend(HELPER, 'backup_changed')
+
+    expect(await bots.list(ALICE)).toEqual([
+      {
+        userId: HELPER,
+        name: 'helper',
+        status: 'suspended',
+        suspendedReason: 'backup_changed'
+      },
+      { userId: '@bot.alice.other:example.org', name: 'other' }
+    ])
+  })
+
+  it('suspends nothing for a bot that does not exist', async () => {
+    expect(
+      await bots.suspend('@bot.alice.none:example.org', 'unknown_device')
+    ).toBe(false)
+  })
+
+  it('migrates a table made before supervision, keeping its bots', async () => {
+    await pool`drop table bots`
+    await pool`create table bots (
+      user_id text primary key,
+      owner text not null,
+      name text not null,
+      created_at timestamptz not null default now()
+    )`
+    await pool`insert into bots (user_id, owner, name) values (${HELPER}, ${ALICE}, 'helper')`
+
+    await bots.migrate()
+
+    expect(await bots.list(ALICE)).toEqual([{ userId: HELPER, name: 'helper' }])
+    await bots.snapshot(HELPER, EXPECTED)
+    expect((await bots.find(HELPER))?.expected).toEqual(EXPECTED)
   })
 })

@@ -8,6 +8,7 @@ import { RateLimit, registerAssistants } from './assistants.ts'
 import { registerBots } from './bots.ts'
 import { BotsHomeserver } from './bots-homeserver.ts'
 import { Bots } from './bots-store.ts'
+import { watchBots } from './bots-watch.ts'
 import { amqpClient, publisherOn } from './broker.ts'
 import { CallRooms } from './call-rooms.ts'
 import { loadConfig } from './config.ts'
@@ -36,6 +37,7 @@ import { registerTransactions } from './transactions.ts'
 const DRAIN_MS = 5000
 const SHUTDOWN_DEADLINE_MS = 25_000
 const BILLING_CLOSE_MS = 5000
+const BOTS_WATCH_MS = 60_000
 
 const config = loadConfig()
 const logger = createLogger({
@@ -150,20 +152,21 @@ const {
   BOTS_HS_TOKEN: botsHsToken,
   SSO_ISSUER_URL: ssoUrl
 } = config
+const botsHomeserver =
+  botsAsToken && botsHsToken && ssoUrl
+    ? new BotsHomeserver({
+        url: config.MATRIX_HOMESERVER_URL,
+        asToken: botsAsToken,
+        senderLocalpart: config.BOTS_SENDER_LOCALPART,
+        serverName: config.MATRIX_SERVER_NAME
+      })
+    : null
 registerBots(server, {
   serverName: config.MATRIX_SERVER_NAME,
   sso: new Sso(ssoUrl ?? ''),
   directory,
   bots,
-  homeserver:
-    botsAsToken && botsHsToken && ssoUrl
-      ? new BotsHomeserver({
-          url: config.MATRIX_HOMESERVER_URL,
-          asToken: botsAsToken,
-          senderLocalpart: config.BOTS_SENDER_LOCALPART,
-          serverName: config.MATRIX_SERVER_NAME
-        })
-      : null,
+  homeserver: botsHomeserver,
   hsToken: botsHsToken ?? null,
   rateLimit: new RateLimit(config.ASSISTANTS_REQUESTS_PER_MINUTE)
 })
@@ -209,8 +212,17 @@ if (billing && scribePlans) {
     logger.error({ err }, 'billing messages not consumed')
   })
 }
+const stopWatchingBots = botsHomeserver
+  ? watchBots({
+      bots,
+      homeserver: botsHomeserver,
+      intervalMs: BOTS_WATCH_MS,
+      log: logger
+    })
+  : null
 lifecycle.started(async () => {
   accepting = false
+  stopWatchingBots?.()
   await delay(DRAIN_MS)
   try {
     // Bounded: a broker that does not answer must not eat the shutdown deadline

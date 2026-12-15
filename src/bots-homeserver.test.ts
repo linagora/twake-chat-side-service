@@ -160,6 +160,69 @@ describe('BotsHomeserver', () => {
     })
   })
 
+  it('reads the version of the key backup of the bot, as the bot, and none when it has no backup', async () => {
+    const { client, seen } = homeserver(() => ({
+      body: {
+        version: '7',
+        algorithm: 'm.megolm_backup.v1.curve25519-aes-sha2'
+      }
+    }))
+
+    expect(await client.backupVersion(BOT)).toBe('7')
+    expect(seen[0]).toEqual({
+      method: 'GET',
+      path: '/_matrix/client/v3/room_keys/version',
+      query: { user_id: BOT },
+      authorization: `Bearer ${AS_TOKEN}`,
+      body: null
+    })
+
+    const none = homeserver(() => ({
+      status: 404,
+      body: { errcode: 'M_NOT_FOUND', error: 'Unknown backup version' }
+    }))
+    expect(await none.client.backupVersion(BOT)).toBeNull()
+  })
+
+  it('reads the master cross-signing key of the bot, as the bot, and none when it has none', async () => {
+    const { client, seen } = homeserver(() => ({
+      body: {
+        master_keys: {
+          [BOT]: {
+            user_id: BOT,
+            usage: ['master'],
+            keys: { 'ed25519:MASTERPUB': 'MASTERPUB' }
+          }
+        }
+      }
+    }))
+
+    expect(await client.masterKey(BOT)).toBe('MASTERPUB')
+    expect(seen[0]).toEqual({
+      method: 'POST',
+      path: '/_matrix/client/v3/keys/query',
+      query: { user_id: BOT },
+      authorization: `Bearer ${AS_TOKEN}`,
+      body: { device_keys: { [BOT]: [] } }
+    })
+
+    const none = homeserver(() => ({ body: { master_keys: {} } }))
+    expect(await none.client.masterKey(BOT)).toBeNull()
+  })
+
+  it('fails as an upstream when it cannot read the backup or the master key, and stays on the Matrix API', async () => {
+    const { client, seen } = homeserver(() => ({
+      status: 500,
+      body: { errcode: 'M_UNKNOWN' }
+    }))
+
+    await expect(client.backupVersion(BOT)).rejects.toBeInstanceOf(
+      UpstreamError
+    )
+    await expect(client.masterKey(BOT)).rejects.toBeInstanceOf(UpstreamError)
+    expect(seen.every(call => !call.path.includes('_synapse'))).toBe(true)
+  })
+
   it('fails as an upstream when the homeserver refuses, and never calls the Synapse admin API', async () => {
     const { client, seen } = homeserver(() => ({
       status: 500,

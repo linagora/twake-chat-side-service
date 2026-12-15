@@ -6,6 +6,25 @@ export interface Bot {
   name: string
 }
 
+/** What the owner's agent was given: the bot is suspended when any of it changes. */
+export interface Expected {
+  backupVersion: string
+  masterKey: string
+  agentDeviceId: string
+}
+
+export type SuspendedReason =
+  'identity_changed' | 'backup_changed' | 'unknown_device'
+
+export interface WatchedBot extends Bot {
+  status: 'active' | 'suspended'
+  suspendedReason: SuspendedReason | null
+  expected: Expected | null
+}
+
+const WATCHED = `user_id as "userId", owner, name, status,
+  suspended_reason as "suspendedReason", expected`
+
 /** The bot accounts and who owns them, shared by every replica. */
 export class Bots {
   readonly #sql: postgres.Sql
@@ -24,6 +43,10 @@ export class Bots {
         name text not null,
         created_at timestamptz not null default now()
       )`
+      await sql`alter table bots
+        add column if not exists status text not null default 'active',
+        add column if not exists suspended_reason text,
+        add column if not exists expected jsonb`
       await sql`create index if not exists bots_owner on bots (owner)`
       await sql`create table if not exists bots_control (
         only_row boolean primary key default true check (only_row),
@@ -48,16 +71,57 @@ export class Bots {
     })
   }
 
-  async list(owner: string): Promise<{ userId: string; name: string }[]> {
-    return this.#sql<{ userId: string; name: string }[]>`
-      select user_id as "userId", name from bots
-      where owner = ${owner} order by created_at, user_id`
+  async list(owner: string): Promise<
+    {
+      userId: string
+      name: string
+      status?: 'suspended'
+      suspendedReason?: SuspendedReason | null
+    }[]
+  > {
+    const rows = await this.#sql<
+      { userId: string; name: string; status: string; reason: string | null }[]
+    >`
+      select user_id as "userId", name, status, suspended_reason as reason
+      from bots where owner = ${owner} order by created_at, user_id`
+    return rows.map(({ userId, name, status, reason }) =>
+      status === 'suspended'
+        ? {
+            userId,
+            name,
+            status,
+            suspendedReason: reason as SuspendedReason | null
+          }
+        : { userId, name }
+    )
   }
 
-  async find(userId: string): Promise<Bot | null> {
-    const [row] = await this.#sql<Bot[]>`
-      select user_id as "userId", owner, name from bots where user_id = ${userId}`
+  async find(userId: string): Promise<WatchedBot | null> {
+    const [row] = await this.#sql<WatchedBot[]>`
+      select ${this.#sql.unsafe(WATCHED)} from bots where user_id = ${userId}`
     return row ?? null
+  }
+
+  /** The active bots that were given a token, thus have a state to keep. */
+  async watched(): Promise<WatchedBot[]> {
+    return this.#sql<WatchedBot[]>`
+      select ${this.#sql.unsafe(WATCHED)} from bots
+      where status = 'active' and expected is not null order by created_at, user_id`
+  }
+
+  /** Records the state the bot must keep; a new one ends a suspension. */
+  async snapshot(userId: string, expected: Expected): Promise<void> {
+    await this
+      .#sql`update bots set expected = ${this.#sql.json({ ...expected })},
+      status = 'active', suspended_reason = null where user_id = ${userId}`
+  }
+
+  /** False when the bot is gone or already suspended: the first reason stays. */
+  async suspend(userId: string, reason: SuspendedReason): Promise<boolean> {
+    const rows = await this.#sql`update bots
+      set status = 'suspended', suspended_reason = ${reason}
+      where user_id = ${userId} and status = 'active' returning 1`
+    return rows.length > 0
   }
 
   async rename(userId: string, name: string): Promise<void> {
