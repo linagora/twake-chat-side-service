@@ -147,9 +147,9 @@ const cors = corsFor(
 )
 
 /**
- * `POST /analytics/events`: the events of Twake Chat of the user of an OpenID token,
- * published as CloudEvents on the exchange of twake-user-activity, which forwards them
- * to PostHog. The browser decides on the consent: the service cannot read the account
+ * `POST /analytics/events` and `POST /activity/events`: the events of Twake Chat of the
+ * user of an OpenID token, published as CloudEvents on the exchange of
+ * twake-user-activity, which forwards them to PostHog. The browser decides on the consent: the service cannot read the account
  * data. Answers 202 whatever becomes of the events. The CloudEvent carries the optional
  * `visit` (UUID v4) and `platform` (default `web`) of the body and the `deployment` (the homeserver) among its properties.
  */
