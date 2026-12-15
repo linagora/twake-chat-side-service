@@ -1,0 +1,176 @@
+import { describe, expect, it, vi } from 'vitest'
+import { BotsHomeserver } from './bots-homeserver.ts'
+import { UpstreamError } from './upstream.ts'
+
+const BOT = '@bot.alice.helper:example.org'
+const AS_TOKEN = 'bots-as-token'
+
+interface Seen {
+  method: string
+  path: string
+  query: Record<string, string>
+  authorization: string | null
+  body: unknown
+}
+
+function homeserver(
+  answer: (seen: Seen) => { status?: number; body?: unknown } = () => ({})
+) {
+  const seen: Seen[] = []
+  const urlOf = (input: Parameters<typeof fetch>[0]) =>
+    new URL(input instanceof Request ? input.url : input)
+  const fetcher = vi.fn<typeof fetch>((input, init) => {
+    const url = urlOf(input)
+    const entry: Seen = {
+      method: init?.method ?? 'GET',
+      path: decodeURIComponent(url.pathname),
+      query: Object.fromEntries(url.searchParams),
+      authorization: new Headers(init?.headers).get('authorization'),
+      body: typeof init?.body === 'string' ? JSON.parse(init.body) : null
+    }
+    seen.push(entry)
+    const { status = 200, body = {} } = answer(entry)
+    return Promise.resolve(
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' }
+      })
+    )
+  })
+  return {
+    seen,
+    client: new BotsHomeserver({
+      url: 'http://synapse:8008/',
+      asToken: AS_TOKEN,
+      senderLocalpart: '_twake_bots',
+      serverName: 'example.org',
+      fetch: fetcher
+    })
+  }
+}
+
+describe('BotsHomeserver', () => {
+  it('registers the account as an application service, without logging in', async () => {
+    const { client, seen } = homeserver()
+
+    await client.register(BOT)
+
+    expect(seen).toEqual([
+      {
+        method: 'POST',
+        path: '/_matrix/client/v3/register',
+        query: {},
+        authorization: `Bearer ${AS_TOKEN}`,
+        body: {
+          type: 'm.login.application_service',
+          username: 'bot.alice.helper',
+          inhibit_login: true
+        }
+      }
+    ])
+  })
+
+  it('logs in a named device as the bot and gives its token', async () => {
+    const { client, seen } = homeserver(() => ({
+      body: { access_token: 'syt_bot', device_id: 'SUPERVISION' }
+    }))
+
+    const login = await client.login(BOT, 'SUPERVISION')
+
+    expect(login).toEqual({ accessToken: 'syt_bot', deviceId: 'SUPERVISION' })
+    expect(seen[0]).toMatchObject({
+      method: 'POST',
+      path: '/_matrix/client/v3/login',
+      authorization: `Bearer ${AS_TOKEN}`,
+      body: {
+        type: 'm.login.application_service',
+        identifier: { type: 'm.id.user', user: 'bot.alice.helper' },
+        device_id: 'SUPERVISION'
+      }
+    })
+  })
+
+  it('deletes a device with the as_token alone, and takes one already gone for deleted', async () => {
+    const { client, seen } = homeserver(() => ({
+      status: 404,
+      body: { errcode: 'M_NOT_FOUND' }
+    }))
+
+    await expect(client.deleteDevice(BOT, 'AGENT')).resolves.toBeUndefined()
+
+    expect(seen[0]).toEqual({
+      method: 'DELETE',
+      path: '/_matrix/client/v3/devices/AGENT',
+      query: { user_id: BOT },
+      authorization: `Bearer ${AS_TOKEN}`,
+      body: null
+    })
+  })
+
+  it('lists the devices of the bot', async () => {
+    const { client, seen } = homeserver(() => ({
+      body: { devices: [{ device_id: 'SUPERVISION' }, { device_id: 'AGENT' }] }
+    }))
+
+    expect(await client.devices(BOT)).toEqual(['SUPERVISION', 'AGENT'])
+    expect(seen[0]).toMatchObject({
+      method: 'GET',
+      path: '/_matrix/client/v3/devices',
+      query: { user_id: BOT }
+    })
+  })
+
+  it('deactivates the account and erases it', async () => {
+    const { client, seen } = homeserver()
+
+    await client.deactivate(BOT)
+
+    expect(seen[0]).toMatchObject({
+      method: 'POST',
+      path: '/_matrix/client/v3/account/deactivate',
+      query: { user_id: BOT },
+      body: { erase: true }
+    })
+  })
+
+  it('makes a private control room as the sender of the registration', async () => {
+    const { client, seen } = homeserver(() => ({
+      body: { room_id: '!control:example.org' }
+    }))
+
+    expect(await client.createControlRoom()).toBe('!control:example.org')
+    expect(seen[0]).toMatchObject({
+      method: 'POST',
+      path: '/_matrix/client/v3/createRoom',
+      authorization: `Bearer ${AS_TOKEN}`
+    })
+    expect(seen[0]?.query).toEqual({})
+    expect(JSON.stringify(seen[0]?.body)).toMatch(/private/)
+  })
+
+  it('names a bot in the control room by a state event keyed by its localpart', async () => {
+    const { client, seen } = homeserver()
+
+    await client.setName('!control:example.org', BOT, 'Helper')
+
+    expect(seen[0]).toMatchObject({
+      method: 'PUT',
+      path: '/_matrix/client/v3/rooms/!control:example.org/state/app.twake.bot.profile/bot.alice.helper',
+      body: { name: 'Helper' }
+    })
+  })
+
+  it('fails as an upstream when the homeserver refuses, and never calls the Synapse admin API', async () => {
+    const { client, seen } = homeserver(() => ({
+      status: 500,
+      body: { errcode: 'M_UNKNOWN' }
+    }))
+
+    await expect(client.register(BOT)).rejects.toBeInstanceOf(UpstreamError)
+    await expect(client.login(BOT, 'AGENT')).rejects.toBeInstanceOf(
+      UpstreamError
+    )
+    await expect(client.deactivate(BOT)).rejects.toBeInstanceOf(UpstreamError)
+    expect(seen.every(call => !call.path.includes('_synapse'))).toBe(true)
+  })
+})

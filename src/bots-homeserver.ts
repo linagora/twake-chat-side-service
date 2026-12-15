@@ -1,0 +1,151 @@
+import { call, readJson, UpstreamError } from './upstream.ts'
+
+export interface BotsHomeserverSettings {
+  url: string
+  asToken: string
+  senderLocalpart: string
+  serverName: string
+  fetch?: typeof fetch
+}
+
+const localpartOf = (userId: string) => userId.slice(1, userId.indexOf(':'))
+
+/** What a bot is made of, asked of the homeserver with the `as_token` of the registration of the bots: the Matrix API only, never the admin one. */
+export class BotsHomeserver {
+  readonly #url: string
+  readonly #asToken: string
+  readonly #sender: string
+  readonly #fetch: typeof fetch
+
+  constructor(settings: BotsHomeserverSettings) {
+    this.#url = settings.url.replace(/\/+$/, '')
+    this.#asToken = settings.asToken
+    this.#sender = `@${settings.senderLocalpart}:${settings.serverName}`
+    this.#fetch = settings.fetch ?? fetch
+  }
+
+  async register(userId: string): Promise<void> {
+    await this.#ok('POST', '/register', {
+      body: {
+        type: 'm.login.application_service',
+        username: localpartOf(userId),
+        inhibit_login: true
+      }
+    })
+  }
+
+  async login(
+    userId: string,
+    deviceId: string
+  ): Promise<{ accessToken: string; deviceId: string }> {
+    const body = await this.#json('POST', '/login', {
+      body: {
+        type: 'm.login.application_service',
+        identifier: { type: 'm.id.user', user: localpartOf(userId) },
+        device_id: deviceId
+      }
+    })
+    if (typeof body.access_token !== 'string') {
+      throw new UpstreamError('homeserver', '/login answered no access token')
+    }
+
+    return { accessToken: body.access_token, deviceId }
+  }
+
+  /** A device already gone is deleted. */
+  async deleteDevice(userId: string, deviceId: string): Promise<void> {
+    const response = await this.#send(
+      'DELETE',
+      `/devices/${encodeURIComponent(deviceId)}`,
+      { query: { user_id: userId } }
+    )
+    if (response.status !== 404) this.#check(`/devices/${deviceId}`, response)
+  }
+
+  async devices(userId: string): Promise<string[]> {
+    const { devices } = await this.#json('GET', '/devices', {
+      query: { user_id: userId }
+    })
+
+    return Array.isArray(devices)
+      ? devices.map(device =>
+          String((device as { device_id: unknown }).device_id)
+        )
+      : []
+  }
+
+  async deactivate(userId: string): Promise<void> {
+    await this.#ok('POST', '/account/deactivate', {
+      query: { user_id: userId },
+      body: { erase: true }
+    })
+  }
+
+  /** A private room of the sender alone, where the names of the bots are written. */
+  async createControlRoom(): Promise<string> {
+    const { room_id: roomId } = await this.#json('POST', '/createRoom', {
+      body: { preset: 'private_chat', visibility: 'private', name: 'Bots' }
+    })
+    if (typeof roomId !== 'string') {
+      throw new UpstreamError('homeserver', '/createRoom answered no room id')
+    }
+
+    return roomId
+  }
+
+  async setName(roomId: string, userId: string, name: string): Promise<void> {
+    await this.#ok(
+      'PUT',
+      `/rooms/${encodeURIComponent(roomId)}/state/app.twake.bot.profile/${encodeURIComponent(localpartOf(userId))}`,
+      { query: { user_id: this.#sender }, body: { name } }
+    )
+  }
+
+  #check(path: string, response: Response): void {
+    if (!response.ok) {
+      throw new UpstreamError(
+        'homeserver',
+        `${path} answered ${String(response.status)}`
+      )
+    }
+  }
+
+  async #ok(method: string, path: string, options: Options): Promise<void> {
+    this.#check(path, await this.#send(method, path, options))
+  }
+
+  async #json(
+    method: string,
+    path: string,
+    options: Options
+  ): Promise<Record<string, unknown>> {
+    return readJson('homeserver', path, await this.#send(method, path, options))
+  }
+
+  #send(
+    method: string,
+    path: string,
+    { query, body }: Options
+  ): Promise<Response> {
+    const search = query ? `?${new URLSearchParams(query).toString()}` : ''
+    return call(
+      'homeserver',
+      `${this.#url}/_matrix/client/v3${path}${search}`,
+      {
+        method,
+        headers: {
+          authorization: `Bearer ${this.#asToken}`,
+          ...(body && { 'content-type': 'application/json' })
+        },
+        ...(body && { body: JSON.stringify(body) })
+      },
+      undefined,
+      this.#fetch
+    )
+  }
+}
+
+interface Options {
+  query?: Record<string, string>
+  body?: Record<string, unknown>
+}

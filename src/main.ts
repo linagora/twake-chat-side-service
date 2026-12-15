@@ -5,6 +5,9 @@ import postgres from 'postgres'
 import { ChatActivity } from './activity.ts'
 import { ANALYTICS_EXCHANGE, registerAnalytics } from './analytics.ts'
 import { RateLimit, registerAssistants } from './assistants.ts'
+import { registerBots } from './bots.ts'
+import { BotsHomeserver } from './bots-homeserver.ts'
+import { Bots } from './bots-store.ts'
 import { amqpClient, publisherOn } from './broker.ts'
 import { CallRooms } from './call-rooms.ts'
 import { loadConfig } from './config.ts'
@@ -25,6 +28,7 @@ import { OpenId } from './openid.ts'
 import { registerPublicPages } from './public-pages.ts'
 import { RoomReader } from './room-reader.ts'
 import { registerSfuGet } from './sfu-get.ts'
+import { Sso } from './sso.ts'
 import { registerTransactions } from './transactions.ts'
 
 // Readiness answers 503 this long before the server closes, so the load
@@ -56,6 +60,8 @@ const sql = connect()
 const probe = connect(1)
 const callRooms = new CallRooms(sql)
 await callRooms.migrate()
+const bots = new Bots(sql)
+await bots.migrate()
 const scribePlans = config.BILLING_AMQP_URL ? new ScribePlans(sql) : null
 await scribePlans?.migrate()
 
@@ -137,6 +143,28 @@ registerAssistants(server, {
           scope: config.ASSISTANTS_SCOPE
         })
       : null,
+  rateLimit: new RateLimit(config.ASSISTANTS_REQUESTS_PER_MINUTE)
+})
+const {
+  BOTS_AS_TOKEN: botsAsToken,
+  BOTS_HS_TOKEN: botsHsToken,
+  SSO_ISSUER_URL: ssoUrl
+} = config
+registerBots(server, {
+  serverName: config.MATRIX_SERVER_NAME,
+  sso: new Sso(ssoUrl ?? ''),
+  directory,
+  bots,
+  homeserver:
+    botsAsToken && botsHsToken && ssoUrl
+      ? new BotsHomeserver({
+          url: config.MATRIX_HOMESERVER_URL,
+          asToken: botsAsToken,
+          senderLocalpart: config.BOTS_SENDER_LOCALPART,
+          serverName: config.MATRIX_SERVER_NAME
+        })
+      : null,
+  hsToken: botsHsToken ?? null,
   rateLimit: new RateLimit(config.ASSISTANTS_REQUESTS_PER_MINUTE)
 })
 registerFeatures(server, {

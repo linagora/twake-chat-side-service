@@ -3,7 +3,8 @@
 The service is the side service of Twake Chat: the MatrixRTC token service of
 its calls, the relay of its assistants to twake-harness (see
 [Assistants](#assistants)), and the public web pages of its rooms open to all
-(see [Public pages](#public-pages)). The client finds it in the client well-known and
+(see [Public pages](#public-pages)), and the bot accounts people make for their
+AI agents (see [Bots](#bots)). The client finds it in the client well-known and
 calls `POST /sfu/get` on it directly, with an OpenID token of its homeserver.
 The service checks the token and the membership with the homeserver, then asks
 Meet for the LiveKit token, in the Meet room of the Matrix room.
@@ -59,6 +60,13 @@ override must keep the `--import`, or Sentry gets nothing.
   public as well, with a rate limit per user and replica (see
   [Assistants](#assistants)). The service checks the token with Synapse before
   that limit: set a limit per IP at the ingress too.
+- `GET`/`POST /bots`, `PUT /bots/<userId>/name`, `POST`/`DELETE
+  /bots/<userId>/agent`, `DELETE /bots/<userId>`: the bot accounts of a person,
+  with their Twake SSO access token (see [Bots](#bots)), with the same rate
+  limit as the assistants. Served with the `BOTS_*` variables only, else 404.
+- `POST /_twake/bots/owner-deactivated`: sent by the Synapse module of the bots
+  alone, with the `hs_token` of the registration of the bots. The ingress must
+  not route `/_twake/` to the outside.
 - `GET /b/<ref>`, `GET /b/<ref>/media/<server>/<id>`, `GET /sitemap.xml`,
   `GET /robots.txt`: the public pages, for visitors and crawlers without any
   credential (see [Public pages](#public-pages)). They have no rate limit of
@@ -147,6 +155,12 @@ All required unless a default is given.
   public address of this service, for the links of the pages and the sitemap,
   and the address of Twake Chat, where « React in Twake Chat » opens the room.
   Without them, those routes answer 404.
+- `BOTS_AS_TOKEN`, `BOTS_HS_TOKEN` (secret), `SSO_ISSUER_URL`: all three or
+  none, to serve the bots (see [Bots](#bots)): the `as_token` and the
+  `hs_token` of the second registration, and the issuer of the Twake SSO, for
+  example `https://auth.example.com`. Without them, the bot routes answer 404.
+- `BOTS_SENDER_LOCALPART`: the `sender_localpart` of that registration,
+  `_twake_bots` by default.
 - `HTTP_HOST`, `HTTP_PORT`: `0.0.0.0` and 8080 by default.
 - `LOG_LEVEL`: `info` by default.
 - `SENTRY_DSN` (optional, secret) and `SENTRY_ENVIRONMENT` (optional): every
@@ -444,8 +458,9 @@ user; none or several, nobody. `twakeWorkspaceUrl` (or the older
 
 ## Postgres
 
-A database of its own. The service creates its single table, `call_rooms`
-(the Meet room of each Matrix room), at startup, so its user needs the right
+A database of its own. The service creates its tables, `call_rooms` (the Meet
+room of each Matrix room), `bots` and `bots_control` (see [Bots](#bots)), at
+startup, so its user needs the right
 to create tables. It exits when the database cannot be reached at startup.
 Several replicas can share the database.
 

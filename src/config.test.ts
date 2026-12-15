@@ -23,6 +23,7 @@ describe('loadConfig', () => {
       ASSISTANTS_SCOPE: 'openid',
       ASSISTANTS_REQUESTS_PER_MINUTE: 60,
       ANALYTICS_BATCHES_PER_MINUTE: 60,
+      BOTS_SENDER_LOCALPART: '_twake_bots',
       HTTP_HOST: '0.0.0.0',
       HTTP_PORT: 8080,
       LOG_LEVEL: 'info'
@@ -128,5 +129,28 @@ describe('loadConfig', () => {
     expect(
       loadConfig({ ...REQUIRED, MEET_DELIVERIES_SECRET: '' })
     ).not.toHaveProperty('MEET_DELIVERIES_SECRET')
+  })
+
+  it('serves the bots with their two tokens and the SSO issuer only', () => {
+    const bots = {
+      BOTS_AS_TOKEN: 'bots-as',
+      BOTS_HS_TOKEN: 'bots-hs',
+      SSO_ISSUER_URL: 'https://sso.example.org'
+    }
+
+    expect(loadConfig(REQUIRED)).not.toHaveProperty('BOTS_AS_TOKEN')
+    expect(loadConfig({ ...REQUIRED, ...bots })).toMatchObject({
+      ...bots,
+      BOTS_SENDER_LOCALPART: '_twake_bots'
+    })
+    expect(
+      loadConfig({ ...REQUIRED, ...bots, BOTS_SENDER_LOCALPART: '_bots' })
+    ).toMatchObject({ BOTS_SENDER_LOCALPART: '_bots' })
+    for (const missing of Object.keys(bots) as (keyof typeof bots)[]) {
+      const { [missing]: _left, ...rest } = bots
+      expect(() => loadConfig({ ...REQUIRED, ...rest })).toThrow(
+        `${missing}: required with the others`
+      )
+    }
   })
 })

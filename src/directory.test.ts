@@ -129,6 +129,47 @@ describe('Directory', () => {
       expect(ldap.searches).toHaveLength(2)
     })
   })
+
+  describe('the localpart of an email', () => {
+    it('is the email local part when the localpart is the email local part', async () => {
+      ldap.entries = [{ uid: 'edaniel', mail: 'elodie.daniel@any.org' }]
+
+      expect(await byMail.localpartOfEmail('elodie.daniel@any.org')).toBe(
+        'elodie.daniel'
+      )
+    })
+
+    it('is the uid of the one entry with that email when the localpart is the uid', async () => {
+      ldap.entries = [{ uid: 'edaniel', mail: 'elodie.daniel@any.org' }]
+
+      expect(await byUid.localpartOfEmail('elodie.daniel@any.org')).toBe(
+        'edaniel'
+      )
+    })
+
+    it('is null when no entry holds the email', async () => {
+      ldap.entries = [{ uid: 'bob', mail: 'bob@any.org' }]
+
+      expect(await byUid.localpartOfEmail('alice@any.org')).toBeNull()
+      expect(await byMail.localpartOfEmail('alice@any.org')).toBeNull()
+    })
+
+    it('is null when several entries hold the email', async () => {
+      ldap.entries = [
+        { uid: 'a1', mail: 'sam@any.org' },
+        { uid: 'a2', mail: 'sam@any.org' }
+      ]
+
+      expect(await byUid.localpartOfEmail('sam@any.org')).toBeNull()
+      expect(await byMail.localpartOfEmail('sam@any.org')).toBeNull()
+    })
+
+    it('searches once', async () => {
+      await byUid.localpartOfEmail('x@any.org')
+
+      expect(ldap.searches).toHaveLength(1)
+    })
+  })
 })
 
 describe('readEntry', () => {

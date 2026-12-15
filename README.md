@@ -2,7 +2,8 @@
 
 Matrix application service of Twake Chat. It issues the call tokens through
 Meet, relays the assistants to twake-harness, serves the public pages of the
-rooms open to all and publishes the activity of the rooms for the platform.
+rooms open to all, publishes the activity of the rooms for the platform and
+keeps the bot accounts people make for their AI agents.
 Deploying it: [docs/deploy.md](docs/deploy.md).
 
 ## Development
