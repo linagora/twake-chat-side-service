@@ -254,4 +254,24 @@ describe('BotsHomeserver', () => {
 
     await expect(client.deactivate(BOT)).resolves.toBeUndefined()
   })
+
+  it.each([
+    ['null JSON', 'null'],
+    ['text', 'not json'],
+    ['another errcode', '{"errcode":"M_NOT_FOUND"}']
+  ])(
+    'treats a 404 whose body is %s as a failure of the homeserver, not as an unknown account',
+    async (_name, text) => {
+      const client = new BotsHomeserver({
+        url: 'http://synapse:8008',
+        asToken: AS_TOKEN,
+        senderLocalpart: '_twake_bots',
+        serverName: 'example.org',
+        fetch: () => Promise.resolve(new Response(text, { status: 404 }))
+      })
+
+      await expect(client.devices(BOT)).rejects.toBeInstanceOf(UpstreamError)
+      await expect(client.deactivate(BOT)).rejects.toBeInstanceOf(UpstreamError)
+    }
+  )
 })
