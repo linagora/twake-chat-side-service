@@ -41,7 +41,11 @@ export async function checkBot(
   bot: WatchedBot
 ): Promise<SuspendedReason | null> {
   const { expected } = bot
-  if (bot.status !== 'active' || !expected) return null
+  if (!expected) return null
+  if (bot.status === 'suspended') {
+    await dropDevices(homeserver, bot.userId)
+    return null
+  }
   const [devices, backupVersion, masterKey] = await Promise.all([
     homeserver.devices(bot.userId),
     homeserver.backupVersion(bot.userId),
@@ -50,10 +54,19 @@ export async function checkBot(
   const reason = driftOf(expected, { devices, backupVersion, masterKey })
   if (!reason) return null
   if (!(await bots.suspend(bot.userId, reason, expected))) return null
-  for (const id of devices.filter(id => id !== SUPERVISION)) {
-    await homeserver.deleteDevice(bot.userId, id)
-  }
+  await dropDevices(homeserver, bot.userId, devices)
   return reason
+}
+
+/** Every device but SUPERVISION; a suspended bot is watched on so that a failed deletion is tried again. */
+async function dropDevices(
+  homeserver: WatchDeps['homeserver'],
+  userId: string,
+  known?: string[]
+): Promise<void> {
+  for (const id of known ?? (await homeserver.devices(userId))) {
+    if (id !== SUPERVISION) await homeserver.deleteDevice(userId, id)
+  }
 }
 
 /** Checks the bots one at a time, a pass starting when the last one ended `intervalMs` ago. Returns its stop. */

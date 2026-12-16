@@ -223,13 +223,18 @@ describe('checkBot', () => {
     })
   })
 
-  it('does nothing on the second check of a suspended bot', async () => {
+  it('deletes the devices a suspended bot still holds, other than SUPERVISION, and suspends nothing again', async () => {
     const hs = homeserver()
     hs.devices.mockResolvedValue(['SUPERVISION', 'AGENT', 'EVIL'])
-    await checkBot({ bots: store, homeserver: hs }, await watchedBot())
+    hs.deleteDevice.mockRejectedValueOnce(
+      new UpstreamError('homeserver', 'down')
+    )
+    await checkBot({ bots: store, homeserver: hs }, await watchedBot()).catch(
+      () => undefined
+    )
     const suspended = await store.find(HELPER)
     const again = homeserver()
-    again.devices.mockResolvedValue(['SUPERVISION', 'EVIL2'])
+    again.devices.mockResolvedValue(['SUPERVISION', 'AGENT', 'EVIL'])
     again.backupVersion.mockResolvedValue('v9')
     deleted = []
 
@@ -240,12 +245,28 @@ describe('checkBot', () => {
       )
     ).toBeNull()
 
-    expect(deleted).toEqual([])
-    expect(again.devices).not.toHaveBeenCalled()
+    expect(deleted.sort()).toEqual([`${HELPER} AGENT`, `${HELPER} EVIL`])
     expect(await store.find(HELPER)).toMatchObject({
       status: 'suspended',
       suspendedReason: 'unknown_device'
     })
+  })
+
+  it('deletes nothing of a suspended bot that holds SUPERVISION alone', async () => {
+    const hs = homeserver()
+    hs.devices.mockResolvedValue(['SUPERVISION', 'EVIL'])
+    await checkBot({ bots: store, homeserver: hs }, await watchedBot())
+    const suspended = await store.find(HELPER)
+    const again = homeserver()
+    again.devices.mockResolvedValue(['SUPERVISION'])
+    deleted = []
+
+    await checkBot(
+      { bots: store, homeserver: again },
+      suspended as NonNullable<typeof suspended>
+    )
+
+    expect(deleted).toEqual([])
   })
 
   it('does not suspend on an answer it could not get, and says so', async () => {
@@ -382,19 +403,21 @@ describe('watchBots', () => {
     })
   })
 
-  it('suspends a bot that changed, and no longer looks at it', async () => {
+  it('suspends a bot that changed, then only clears what a failed deletion left', async () => {
     const hs = homeserver()
     await watchedBot(HELPER)
-    hs.devices.mockResolvedValue(['SUPERVISION', 'AGENT', 'EVIL'])
+    hs.devices
+      .mockResolvedValueOnce(['SUPERVISION', 'AGENT', 'EVIL'])
+      .mockResolvedValue(['SUPERVISION'])
 
     stop = watchBots({ bots: store, homeserver: hs, intervalMs: 10 })
 
     await vi.waitFor(async () => {
       expect((await store.find(HELPER))?.status).toBe('suspended')
     })
-    const calls = hs.devices.mock.calls.length
     await new Promise(resolve => setTimeout(resolve, 80))
-    expect(hs.devices.mock.calls.length).toBe(calls)
+    expect(deleted.sort()).toEqual([`${HELPER} AGENT`, `${HELPER} EVIL`])
+    expect((await store.find(HELPER))?.suspendedReason).toBe('unknown_device')
   })
 
   it('goes on with the other bots when the check of one fails', async () => {

@@ -28,13 +28,23 @@ export class BotsHomeserver {
   }
 
   async register(userId: string): Promise<void> {
-    await this.#ok('POST', '/register', {
+    const response = await this.#send('POST', '/register', {
       body: {
         type: 'm.login.application_service',
         username: localpartOf(userId),
         inhibit_login: true
       }
     })
+    if (response.status === 400) {
+      const body = (await response
+        .clone()
+        .json()
+        .catch(() => null)) as {
+        errcode?: unknown
+      } | null
+      if (body?.errcode === 'M_USER_IN_USE') throw new UserIdTakenError()
+    }
+    this.#check('/register', response)
   }
 
   async login(
@@ -176,6 +186,14 @@ export class BotsHomeserver {
       undefined,
       this.#fetch
     )
+  }
+}
+
+/** Synapse keeps the id of a deleted account reserved. */
+export class UserIdTakenError extends Error {
+  constructor() {
+    super('The id is taken')
+    this.name = 'UserIdTakenError'
   }
 }
 

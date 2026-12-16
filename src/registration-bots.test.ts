@@ -19,7 +19,7 @@ describe('registration.bots.example.yaml', () => {
 
   it('owns the bot accounts exclusively', () => {
     expect(yaml).toMatch(/exclusive: true/)
-    expect(yaml).toContain("regex: '@bot\\..*:example.org'")
+    expect(yaml).toContain("regex: '@bot\\..*:example\\.org'")
     expect(yaml).not.toMatch(/exclusive: false/)
   })
 

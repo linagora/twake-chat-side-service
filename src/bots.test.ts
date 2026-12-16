@@ -12,7 +12,7 @@ import {
 import { RateLimit } from './assistants.ts'
 import { type BotsDeps, registerBots } from './bots.ts'
 import { Bots, type Expected } from './bots-store.ts'
-import type { BotsHomeserver } from './bots-homeserver.ts'
+import { BotsHomeserver } from './bots-homeserver.ts'
 import { createServer } from './http.ts'
 import { createTestDb, type TestDb } from './testing.ts'
 import { UpstreamError } from './upstream.ts'
@@ -511,6 +511,101 @@ describe('POST /bots, rollback', () => {
       .find(entry => entry.msg === 'bot not taken back')
     expect(logged).toHaveProperty('err')
     expect(logged).not.toHaveProperty('failure')
+  })
+})
+
+describe('POST /bots, the id of a deleted bot', () => {
+  it('answers 409 M_USER_IN_USE saying the name was used by a deleted bot, and keeps no row', async () => {
+    const synapse = new BotsHomeserver({
+      url: 'http://synapse:8008',
+      asToken: 'as',
+      senderLocalpart: '_twake_bots',
+      serverName: SERVER,
+      fetch: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              errcode: 'M_USER_IN_USE',
+              error: 'User ID already taken.'
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } }
+          )
+        )
+    })
+    deps.homeserver.register.mockImplementation(id => synapse.register(id))
+
+    const response = await create('helper')
+
+    expect([response.statusCode, errcode(response)]).toEqual([
+      409,
+      'M_USER_IN_USE'
+    ])
+    expect(response.body).toMatch(/deleted/i)
+    expect(response.body).toMatch(/another|different|other/i)
+    expect((await ask('GET', '/bots')).json()).toEqual([])
+  })
+})
+
+describe('POST /bots/:userId/agent, malformed body', () => {
+  it('answers 400 before any check of the bot, suspending nothing', async () => {
+    await create('helper')
+    const url = path(ALICE_BOT('helper'), '/agent')
+    expect((await ask('POST', url, { identityReady: true })).statusCode).toBe(
+      201
+    )
+    deps.homeserver.masterKey.mockClear()
+    deps.homeserver.devices.mockClear()
+    deps.homeserver.backupVersion.mockClear()
+    deps.homeserver.masterKey.mockResolvedValue('OTHER')
+
+    const response = await ask('POST', url, { identityReady: 'yes' })
+
+    expect(response.statusCode).toBe(400)
+    expect(deps.homeserver.masterKey).not.toHaveBeenCalled()
+    expect(deps.homeserver.devices).not.toHaveBeenCalled()
+    expect((await store.find(ALICE_BOT('helper')))?.status).toBe('active')
+  })
+})
+
+describe('POST /_twake/bots/owner-deactivated, one failure', () => {
+  it('tries every bot, logs each failure under err, and answers an error after all', async () => {
+    await create('one')
+    await create('two')
+    await create('three')
+    deps.homeserver.deactivate.mockImplementation(userId => {
+      log.push(`deactivate ${userId}`)
+      return userId === ALICE_BOT('one')
+        ? Promise.reject(new UpstreamError('homeserver', 'down'))
+        : Promise.resolve()
+    })
+    const lines: string[] = []
+    const server = createServer({
+      logger: pino(
+        { level: 'warn' },
+        { write: chunk => void lines.push(chunk) }
+      ),
+      isReady: () => Promise.resolve(true)
+    })
+    registerBots(server, deps)
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/_twake/bots/owner-deactivated',
+      headers: as(HS_TOKEN),
+      payload: { owner: `@alice:${SERVER}` }
+    })
+
+    expect(response.statusCode).toBe(502)
+    expect(
+      (await ask('GET', '/bots'))
+        .json<{ userId: string }[]>()
+        .map(b => b.userId)
+    ).toEqual([ALICE_BOT('one')])
+    const failures = lines
+      .map(line => JSON.parse(line) as Record<string, unknown>)
+      .filter(entry => 'err' in entry)
+    expect(failures.length).toBeGreaterThanOrEqual(1)
+    expect(lines.join('')).not.toContain('"failure"')
   })
 })
 

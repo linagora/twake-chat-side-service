@@ -13,6 +13,6 @@ rate_limited: false
 namespaces:
   users:
     - exclusive: true
-      regex: '@bot\..*:example.org'
+      regex: '@bot\..*:example\.org'
   aliases: []
   rooms: []

@@ -102,11 +102,11 @@ export class Bots {
     return row ?? null
   }
 
-  /** The active bots that were given a token, thus have a state to keep. */
+  /** The bots that were given a token, thus have a state to keep; a suspended one is still cleared of its devices. */
   async watched(): Promise<WatchedBot[]> {
     return this.#sql<WatchedBot[]>`
       select ${this.#sql.unsafe(WATCHED)} from bots
-      where status = 'active' and expected is not null order by created_at, user_id`
+      where expected is not null order by created_at, user_id`
   }
 
   /** Records the state the bot must keep; a new one ends a suspension. */

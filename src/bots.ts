@@ -3,7 +3,12 @@ import { z } from 'zod'
 import type { RateLimit } from './assistants.ts'
 import type { Bots } from './bots-store.ts'
 import { checkBot } from './bots-watch.ts'
-import { AGENT, type BotsHomeserver, SUPERVISION } from './bots-homeserver.ts'
+import {
+  AGENT,
+  type BotsHomeserver,
+  SUPERVISION,
+  UserIdTakenError
+} from './bots-homeserver.ts'
 import type { Directory } from './directory.ts'
 import { corsFor, type HttpServer, matrixError, sendFailure } from './http.ts'
 import { Refusal } from './openid.ts'
@@ -161,6 +166,13 @@ async function createBot(deps: BotsDeps, call: Call): Promise<FastifyReply> {
     await homeserver.register(userId)
   } catch (err) {
     await takeBack(request, userId, () => deps.bots.remove(userId))
+    if (err instanceof UserIdTakenError) {
+      throw refuse(
+        409,
+        'M_USER_IN_USE',
+        'That name was used by a bot that was deleted: choose another'
+      )
+    }
     throw err
   }
   try {
@@ -192,6 +204,7 @@ async function takeBack(
 async function giveAgent(deps: BotsDeps, call: Call): Promise<FastifyReply> {
   const bot = await ownBot(deps, call)
   const { userId } = bot
+  const { identityReady } = parse(agentBody, call.request.body)
   const drift = await checkBot(
     { bots: deps.bots, homeserver: call.homeserver },
     bot
@@ -203,7 +216,6 @@ async function giveAgent(deps: BotsDeps, call: Call): Promise<FastifyReply> {
       `The bot is suspended: ${drift}`
     )
   }
-  const { identityReady } = parse(agentBody, call.request.body)
   if (!identityReady) {
     throw refuse(
       409,
@@ -241,6 +253,26 @@ async function deleteBot(
   }
   await homeserver.deactivate(userId)
   await deps.bots.remove(userId)
+}
+
+/** Tries every bot of the owner, logs each failure, and fails only after all were tried. */
+async function deleteAllBots(
+  deps: BotsDeps,
+  homeserver: Homeserver,
+  request: FastifyRequest,
+  owner: string
+): Promise<void> {
+  const bots = await deps.bots.list(owner)
+  const results = await Promise.allSettled(
+    bots.map(bot => deleteBot(deps, homeserver, bot.userId))
+  )
+  const failures = results.flatMap(r =>
+    r.status === 'rejected' ? [r.reason as unknown] : []
+  )
+  for (const err of failures) {
+    request.log.warn({ owner, err }, 'bot not deleted')
+  }
+  if (failures.length > 0) throw failures[0]
 }
 
 function registerOwnerRoutes(app: HttpServer, deps: BotsDeps): void {
@@ -289,9 +321,7 @@ function registerOwnerDeactivated(app: HttpServer, deps: BotsDeps): void {
         throw refuse(403, 'M_FORBIDDEN', 'Only the homeserver may call this')
       }
       const { owner } = parse(hookBody, request.body)
-      for (const bot of await deps.bots.list(owner)) {
-        await deleteBot(deps, homeserver, bot.userId)
-      }
+      await deleteAllBots(deps, homeserver, request, owner)
       return await reply.code(204).send()
     } catch (err) {
       return sendFailure(reply, err, {

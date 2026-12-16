@@ -185,7 +185,15 @@ describe('Bots supervision', () => {
       status: 'suspended',
       suspendedReason: 'unknown_device'
     })
-    expect(await bots.watched()).toEqual([])
+  })
+
+  it('keeps watching a suspended bot, to take the devices a failed deletion left', async () => {
+    await bots.snapshot(HELPER, EXPECTED)
+    await bots.suspend(HELPER, 'unknown_device', EXPECTED)
+
+    expect(await bots.watched()).toMatchObject([
+      { userId: HELPER, status: 'suspended' }
+    ])
   })
 
   it('suspends only the state the pass compared: a token issued meanwhile makes it a no-op', async () => {
