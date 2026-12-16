@@ -4,6 +4,7 @@ import { UpstreamError } from './upstream.ts'
 
 const BOT = '@bot.alice.helper:example.org'
 const AS_TOKEN = 'bots-as-token'
+const HS_TOKEN = 'bots-hs-token'
 
 interface Seen {
   method: string
@@ -42,6 +43,7 @@ function homeserver(
     client: new BotsHomeserver({
       url: 'http://synapse:8008/',
       asToken: AS_TOKEN,
+      hsToken: HS_TOKEN,
       senderLocalpart: '_twake_bots',
       serverName: 'example.org',
       fetch: fetcher
@@ -274,4 +276,34 @@ describe('BotsHomeserver', () => {
       await expect(client.deactivate(BOT)).rejects.toBeInstanceOf(UpstreamError)
     }
   )
+
+  it('asks the module of the homeserver which owners are deactivated, with the hs_token', async () => {
+    const { client, seen } = homeserver(() => ({
+      body: { deactivated: ['@alice:example.org'] }
+    }))
+
+    expect(
+      await client.deactivatedOwners(['@alice:example.org', '@bob:example.org'])
+    ).toEqual(['@alice:example.org'])
+
+    expect(seen).toEqual([
+      {
+        method: 'POST',
+        path: '/_twake/bots/deactivated-owners',
+        query: {},
+        authorization: `Bearer ${HS_TOKEN}`,
+        body: { owners: ['@alice:example.org', '@bob:example.org'] }
+      }
+    ])
+  })
+
+  it('fails as an upstream when the module refuses or answers no list', async () => {
+    for (const answer of [{ status: 500 }, { body: { deactivated: 'all' } }]) {
+      const { client } = homeserver(() => answer)
+
+      await expect(
+        client.deactivatedOwners(['@a:example.org'])
+      ).rejects.toBeInstanceOf(UpstreamError)
+    }
+  })
 })

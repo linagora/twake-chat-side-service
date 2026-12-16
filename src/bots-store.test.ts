@@ -196,6 +196,14 @@ describe('Bots supervision', () => {
     ])
   })
 
+  it('lists the distinct owners of its bots', async () => {
+    await bots.add(bot(ALICE, 'one'), 5)
+    await bots.add(bot(ALICE, 'two'), 5)
+    await bots.add(bot(BOB, 'one'), 5)
+
+    expect((await bots.owners()).sort()).toEqual([ALICE, BOB])
+  })
+
   it('suspends only the state the pass compared: a token issued meanwhile makes it a no-op', async () => {
     await bots.snapshot(HELPER, EXPECTED)
     const reissued = { ...EXPECTED, masterKey: 'NEWPUB' }

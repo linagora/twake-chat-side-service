@@ -38,6 +38,7 @@ const DRAIN_MS = 5000
 const SHUTDOWN_DEADLINE_MS = 25_000
 const BILLING_CLOSE_MS = 5000
 const BOTS_WATCH_MS = 60_000
+const IP_REQUESTS_PER_MINUTE = 600
 
 const config = loadConfig()
 const logger = createLogger({
@@ -71,6 +72,7 @@ let accepting = false
 const server = createServer({
   logger,
   // A database that holds the connection without answering is not ready either
+  trustProxyHops: config.TRUST_PROXY_HOPS,
   isReady: () =>
     Promise.race([
       probe`select 1`.then(() => accepting),
@@ -150,7 +152,10 @@ registerAssistants(server, {
 const {
   BOTS_AS_TOKEN: botsAsToken,
   BOTS_HS_TOKEN: botsHsToken,
-  SSO_ISSUER_URL: ssoUrl
+  SSO_ISSUER_URL: ssoUrl,
+  SSO_CLIENT_ID: ssoClientId,
+  SSO_CLIENT_SECRET: ssoClientSecret,
+  SSO_BOT_CLIENT_IDS: ssoBotClientIds
 } = config
 const botsHomeserver =
   botsAsToken && botsHsToken && ssoUrl
@@ -158,17 +163,26 @@ const botsHomeserver =
         url: config.MATRIX_HOMESERVER_URL,
         asToken: botsAsToken,
         senderLocalpart: config.BOTS_SENDER_LOCALPART,
-        serverName: config.MATRIX_SERVER_NAME
+        serverName: config.MATRIX_SERVER_NAME,
+        hsToken: botsHsToken
       })
     : null
 registerBots(server, {
   serverName: config.MATRIX_SERVER_NAME,
-  sso: new Sso(ssoUrl ?? ''),
+  sso: new Sso(ssoUrl ?? '', fetch, {
+    clientId: ssoClientId ?? '',
+    clientSecret: ssoClientSecret ?? '',
+    botClientIds: (ssoBotClientIds ?? '')
+      .split(',')
+      .map(id => id.trim())
+      .filter(Boolean)
+  }),
   directory,
   bots,
   homeserver: botsHomeserver,
   hsToken: botsHsToken ?? null,
-  rateLimit: new RateLimit(config.ASSISTANTS_REQUESTS_PER_MINUTE)
+  rateLimit: new RateLimit(config.ASSISTANTS_REQUESTS_PER_MINUTE),
+  ipRateLimit: new RateLimit(IP_REQUESTS_PER_MINUTE)
 })
 registerFeatures(server, {
   serverName: config.MATRIX_SERVER_NAME,

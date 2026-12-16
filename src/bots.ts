@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { RateLimit } from './assistants.ts'
 import type { Bots } from './bots-store.ts'
-import { checkBot } from './bots-watch.ts'
+import { checkBot, deleteBot, deleteOwnerBots } from './bots-watch.ts'
 import {
   AGENT,
   type BotsHomeserver,
@@ -37,6 +37,8 @@ export interface BotsDeps {
   /** The `hs_token` of the registration of the bots, which Synapse calls the hook with. */
   hsToken: string | null
   rateLimit: RateLimit
+  /** The calls of each address, counted before the SSO is asked who calls. */
+  ipRateLimit: RateLimit
 }
 
 type Homeserver = NonNullable<BotsDeps['homeserver']>
@@ -48,6 +50,8 @@ interface Call {
 }
 
 const QUOTA = 5
+const OWNER_CACHE_MS = 60_000
+const OWNER_CACHE_MAX = 10_000
 
 const cors = corsFor('GET, POST, PUT, DELETE', 'authorization, content-type')
 
@@ -75,6 +79,23 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
 /** The Matrix id of the owner the SSO token stands for, a user of this server the directory knows. */
 async function ownerOf(
   request: FastifyRequest,
+  deps: BotsDeps,
+  owners: OwnerCache
+): Promise<string> {
+  const key = request.headers.authorization ?? ''
+  const known = owners.get(key)
+  if (known && known.until > Date.now()) return known.owner
+  const owner = await resolveOwner(request, deps)
+  if (owners.size >= OWNER_CACHE_MAX) owners.clear()
+  owners.set(key, { owner, until: Date.now() + OWNER_CACHE_MS })
+  return owner
+}
+
+/** Whom each token was last found to stand for: only a token that was accepted is kept. */
+type OwnerCache = Map<string, { owner: string; until: number }>
+
+async function resolveOwner(
+  request: FastifyRequest,
   deps: BotsDeps
 ): Promise<string> {
   const token = /^Bearer (\S+)$/.exec(request.headers.authorization ?? '')?.[1]
@@ -95,10 +116,20 @@ async function ownerOf(
 const notServed = (reply: FastifyReply) =>
   reply.code(404).send(matrixError('M_NOT_FOUND', 'No bots are served here'))
 
+const tooMany = (reply: FastifyReply, waitMs: number) =>
+  reply
+    .code(429)
+    .header('retry-after', String(Math.ceil(waitMs / 1000)))
+    .send({
+      ...matrixError('M_LIMIT_EXCEEDED', 'Too many requests'),
+      retry_after_ms: waitMs
+    })
+
 /** The routes of the owner: the SSO token says who, the rate limit and the failures are answered once, here. */
 function ownerRoute(
   app: HttpServer,
   deps: BotsDeps,
+  owners: OwnerCache,
   method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   url: string,
   action: (call: Call) => Promise<FastifyReply>
@@ -111,17 +142,11 @@ function ownerRoute(
       const { homeserver } = deps
       if (!homeserver) return notServed(reply)
       try {
-        const owner = await ownerOf(request, deps)
+        const addressWaitMs = deps.ipRateLimit.take(request.ip)
+        if (addressWaitMs !== null) return await tooMany(reply, addressWaitMs)
+        const owner = await ownerOf(request, deps, owners)
         const waitMs = deps.rateLimit.take(owner)
-        if (waitMs !== null) {
-          return await reply
-            .code(429)
-            .header('retry-after', String(Math.ceil(waitMs / 1000)))
-            .send({
-              ...matrixError('M_LIMIT_EXCEEDED', 'Too many requests'),
-              retry_after_ms: waitMs
-            })
-        }
+        if (waitMs !== null) return await tooMany(reply, waitMs)
         return await action({ owner, request, reply, homeserver })
       } catch (err) {
         return sendFailure(reply, err, {
@@ -243,18 +268,6 @@ async function giveAgent(deps: BotsDeps, call: Call): Promise<FastifyReply> {
   return call.reply.code(201).send(await call.homeserver.login(userId, AGENT))
 }
 
-async function deleteBot(
-  deps: BotsDeps,
-  homeserver: Homeserver,
-  userId: string
-): Promise<void> {
-  for (const deviceId of await homeserver.devices(userId)) {
-    await homeserver.deleteDevice(userId, deviceId)
-  }
-  await homeserver.deactivate(userId)
-  await deps.bots.remove(userId)
-}
-
 /** Tries every bot of the owner, logs each failure, and fails only after all were tried. */
 async function deleteAllBots(
   deps: BotsDeps,
@@ -262,26 +275,24 @@ async function deleteAllBots(
   request: FastifyRequest,
   owner: string
 ): Promise<void> {
-  const bots = await deps.bots.list(owner)
-  const results = await Promise.allSettled(
-    bots.map(bot => deleteBot(deps, homeserver, bot.userId))
-  )
-  const failures = results.flatMap(r =>
-    r.status === 'rejected' ? [r.reason as unknown] : []
-  )
+  const failures = await deleteOwnerBots({ bots: deps.bots, homeserver }, owner)
   for (const err of failures) {
     request.log.warn({ owner, err }, 'bot not deleted')
   }
   if (failures.length > 0) throw failures[0]
 }
 
-function registerOwnerRoutes(app: HttpServer, deps: BotsDeps): void {
+function registerOwnerRoutes(
+  app: HttpServer,
+  deps: BotsDeps,
+  owners: OwnerCache
+): void {
   const route = (
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     url: string,
     action: (call: Call) => Promise<FastifyReply>
   ) => {
-    ownerRoute(app, deps, method, url, action)
+    ownerRoute(app, deps, owners, method, url, action)
   }
   route('GET', '/bots', async ({ owner, reply }) =>
     reply.send(await deps.bots.list(owner))
@@ -303,7 +314,7 @@ function registerOwnerRoutes(app: HttpServer, deps: BotsDeps): void {
   })
   route('DELETE', '/bots/:userId', async call => {
     const { userId } = await ownBot(deps, call)
-    await deleteBot(deps, call.homeserver, userId)
+    await deleteBot({ bots: deps.bots, homeserver: call.homeserver }, userId)
     return call.reply.code(204).send()
   })
 }
@@ -348,6 +359,6 @@ export function registerBots(app: HttpServer, deps: BotsDeps): void {
       reply.code(204).send()
     )
   }
-  registerOwnerRoutes(app, deps)
+  registerOwnerRoutes(app, deps, new Map())
   registerOwnerDeactivated(app, deps)
 }

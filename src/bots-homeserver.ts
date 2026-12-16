@@ -5,6 +5,8 @@ export interface BotsHomeserverSettings {
   asToken: string
   senderLocalpart: string
   serverName: string
+  /** The `hs_token` of the registration: what the module of Synapse accepts. */
+  hsToken?: string
   fetch?: typeof fetch
 }
 
@@ -17,12 +19,14 @@ const localpartOf = (userId: string) => userId.slice(1, userId.indexOf(':'))
 export class BotsHomeserver {
   readonly #url: string
   readonly #asToken: string
+  readonly #hsToken: string | undefined
   readonly #sender: string
   readonly #fetch: typeof fetch
 
   constructor(settings: BotsHomeserverSettings) {
     this.#url = settings.url.replace(/\/+$/, '')
     this.#asToken = settings.asToken
+    this.#hsToken = settings.hsToken
     this.#sender = `@${settings.senderLocalpart}:${settings.serverName}`
     this.#fetch = settings.fetch ?? fetch
   }
@@ -123,6 +127,40 @@ export class BotsHomeserver {
     if (!(await isUnknownAccount(response))) {
       this.#check('/account/deactivate', response)
     }
+  }
+
+  /** Which of these owners the homeserver has deactivated, asked of its module with the `hs_token`. */
+  async deactivatedOwners(owners: string[]): Promise<string[]> {
+    if (!this.#hsToken) {
+      throw new UpstreamError('homeserver', 'no hs_token to ask with')
+    }
+    const response = await call(
+      'homeserver',
+      `${this.#url}/_twake/bots/deactivated-owners`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${this.#hsToken}`,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({ owners })
+      },
+      undefined,
+      this.#fetch
+    )
+    const { deactivated } = await readJson(
+      'homeserver',
+      '/_twake/bots/deactivated-owners',
+      response
+    )
+    if (!Array.isArray(deactivated)) {
+      throw new UpstreamError(
+        'homeserver',
+        'deactivated-owners answered no list'
+      )
+    }
+
+    return deactivated.map(String)
   }
 
   /** A private room of the sender alone, where the names of the bots are written. */

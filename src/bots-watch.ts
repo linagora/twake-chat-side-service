@@ -6,11 +6,22 @@ import type {
   WatchedBot
 } from './bots-store.ts'
 
+type Homeserver = Pick<
+  BotsHomeserver,
+  'devices' | 'deleteDevice' | 'backupVersion' | 'masterKey'
+>
+
 export interface WatchDeps {
-  bots: Pick<Bots, 'suspend' | 'watched'>
+  bots: Pick<Bots, 'suspend' | 'watched'> &
+    Partial<Pick<Bots, 'owners' | 'list' | 'remove'>>
   homeserver: Pick<
     BotsHomeserver,
-    'devices' | 'deleteDevice' | 'backupVersion' | 'masterKey'
+    | 'devices'
+    | 'deleteDevice'
+    | 'backupVersion'
+    | 'masterKey'
+    | 'deactivate'
+    | 'deactivatedOwners'
   >
   log?: { warn: (fields: object, message: string) => void }
 }
@@ -37,7 +48,7 @@ function driftOf(
  * token ends it. A call that fails suspends nothing, the next pass tries again.
  */
 export async function checkBot(
-  { bots, homeserver }: WatchDeps,
+  { bots, homeserver }: { bots: Pick<Bots, 'suspend'>; homeserver: Homeserver },
   bot: WatchedBot
 ): Promise<SuspendedReason | null> {
   const { expected } = bot
@@ -60,12 +71,68 @@ export async function checkBot(
 
 /** Every device but SUPERVISION; a suspended bot is watched on so that a failed deletion is tried again. */
 async function dropDevices(
-  homeserver: WatchDeps['homeserver'],
+  homeserver: Pick<BotsHomeserver, 'devices' | 'deleteDevice'>,
   userId: string,
   known?: string[]
 ): Promise<void> {
   for (const id of known ?? (await homeserver.devices(userId))) {
     if (id !== SUPERVISION) await homeserver.deleteDevice(userId, id)
+  }
+}
+
+/** Takes the bot off the homeserver, then forgets it. */
+export async function deleteBot(
+  {
+    bots,
+    homeserver
+  }: {
+    bots: Pick<Bots, 'remove'>
+    homeserver: Pick<BotsHomeserver, 'devices' | 'deleteDevice' | 'deactivate'>
+  },
+  userId: string
+): Promise<void> {
+  for (const deviceId of await homeserver.devices(userId)) {
+    await homeserver.deleteDevice(userId, deviceId)
+  }
+  await homeserver.deactivate(userId)
+  await bots.remove(userId)
+}
+
+/** Deletes every bot of the owner, each one though another failed; what failed, if anything. */
+export async function deleteOwnerBots(
+  deps: Parameters<typeof deleteBot>[0] & { bots: Pick<Bots, 'list'> },
+  owner: string
+): Promise<unknown[]> {
+  const results = await Promise.allSettled(
+    (await deps.bots.list(owner)).map(bot => deleteBot(deps, bot.userId))
+  )
+  return results.flatMap(r =>
+    r.status === 'rejected' ? [r.reason as unknown] : []
+  )
+}
+
+const canSweep = (
+  bots: WatchDeps['bots']
+): bots is Required<WatchDeps['bots']> =>
+  !!bots.owners && !!bots.list && !!bots.remove
+
+async function sweep({ bots, homeserver, log }: WatchDeps): Promise<void> {
+  if (!canSweep(bots)) return
+  const owners = await bots.owners()
+  if (owners.length === 0) return
+  for (const owner of await homeserver.deactivatedOwners(owners)) {
+    for (const err of await deleteOwnerBots({ bots, homeserver }, owner)) {
+      log?.warn({ owner, err }, 'bot not deleted')
+    }
+  }
+}
+
+/** An owner Synapse deactivated has no bots left; a homeserver that cannot say changes nothing. */
+async function sweepDeactivatedOwners(deps: WatchDeps): Promise<void> {
+  try {
+    await sweep(deps)
+  } catch (err) {
+    deps.log?.warn({ err }, 'deactivated owners not swept')
   }
 }
 
@@ -86,6 +153,7 @@ export function watchBots(
     } catch (err) {
       deps.log?.warn({ err }, 'bots not listed')
     } finally {
+      if (!stopped) await sweepDeactivatedOwners(deps)
       if (!stopped) timer = setTimeout(() => void pass(), deps.intervalMs)
     }
   }

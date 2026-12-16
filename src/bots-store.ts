@@ -102,6 +102,13 @@ export class Bots {
     return row ?? null
   }
 
+  /** Every owner of a bot, once. */
+  async owners(): Promise<string[]> {
+    const rows = await this.#sql<{ owner: string }[]>`
+      select distinct owner from bots`
+    return rows.map(row => row.owner)
+  }
+
   /** The bots that were given a token, thus have a state to keep; a suspended one is still cleared of its devices. */
   async watched(): Promise<WatchedBot[]> {
     return this.#sql<WatchedBot[]>`

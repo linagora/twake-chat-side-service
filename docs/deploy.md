@@ -63,7 +63,7 @@ override must keep the `--import`, or Sentry gets nothing.
 - `GET`/`POST /bots`, `PUT /bots/<userId>/name`, `POST`/`DELETE
   /bots/<userId>/agent`, `DELETE /bots/<userId>`: the bot accounts of a person,
   with their Twake SSO access token (see [Bots](#bots)), with the same rate
-  limit as the assistants. Served with the `BOTS_*` variables only, else 404.
+  limit as the assistants, and a limit per address before the SSO is asked. Served with the `BOTS_*` variables only, else 404.
 - `POST /_twake/bots/owner-deactivated`: sent by the Synapse module of the bots
   alone, with the `hs_token` of the registration of the bots. The ingress must
   not route `/_twake/` to the outside.
@@ -155,12 +155,21 @@ All required unless a default is given.
   public address of this service, for the links of the pages and the sitemap,
   and the address of Twake Chat, where « React in Twake Chat » opens the room.
   Without them, those routes answer 404.
-- `BOTS_AS_TOKEN`, `BOTS_HS_TOKEN` (secret), `SSO_ISSUER_URL`: all three or
-  none, to serve the bots (see [Bots](#bots)): the `as_token` and the
-  `hs_token` of the second registration, and the issuer of the Twake SSO, for
-  example `https://auth.example.com`. Without them, the bot routes answer 404.
+- `BOTS_AS_TOKEN`, `BOTS_HS_TOKEN` (secret), `SSO_ISSUER_URL`, `SSO_CLIENT_ID`,
+  `SSO_CLIENT_SECRET` (secret), `SSO_BOT_CLIENT_IDS`: all six or none, to serve
+  the bots (see [Bots](#bots)): the `as_token` and the `hs_token` of the second
+  registration, the issuer of the Twake SSO (for example
+  `https://auth.example.com`), the OIDC client of this service, which the SSO
+  must allow to introspect tokens (RFC 7662, `client_secret_basic`), and the
+  client ids of the apps whose tokens may call, comma separated:
+  `SSO_BOT_CLIENT_IDS` is Twake Chat's client id. A token issued to another
+  client, or not active, is refused. Without them, the bot routes answer 404.
 - `BOTS_SENDER_LOCALPART`: the `sender_localpart` of that registration,
   `_twake_bots` by default.
+- `TRUST_PROXY_HOPS`: how many proxies in front of the service set
+  `X-Forwarded-For`, 0 by default. Behind the ingress set it (1 for one
+  ingress): the limit per address of the bot routes counts the address that
+  header gives, and with 0 it would count the ingress alone.
 - `HTTP_HOST`, `HTTP_PORT`: `0.0.0.0` and 8080 by default.
 - `LOG_LEVEL`: `info` by default.
 - `SENTRY_DSN` (optional, secret) and `SENTRY_ENVIRONMENT` (optional): every
@@ -475,6 +484,11 @@ unknown devices. `GET /bots` then lists it with `status: "suspended"` and
   now, the reason (`identity_changed`, `backup_changed`, `unknown_device`) is in
   the message of the body, and no token is given. Ask again for a new token
   once the bot is ready, which reactivates it.
+
+The same pass asks the Synapse module (`POST /_twake/bots/deactivated-owners`,
+with the `hs_token`) which owners of bots are deactivated, and deletes every bot
+of each: the hook `owner-deactivated` is only the fast path, this sweep catches
+the owners it missed. A failure is logged and the next pass tries again.
 
 Nothing is watched without the `BOTS_*` variables.
 

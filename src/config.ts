@@ -5,7 +5,7 @@ const url = (protocol: RegExp) => z.url({ protocol })
 /**
  * Features served once every variable of their group is set: the assistants with the
  * harness, the public pages with their address and the one of Chat, the bots with
- * their registration and the SSO that names their owners.
+ * their registration and the SSO that names their owners and the clients it lets call.
  */
 const GROUPS = [
   [
@@ -15,7 +15,14 @@ const GROUPS = [
     'ASSISTANTS_CLIENT_SECRET'
   ],
   ['PUBLIC_PAGES_URL', 'CHAT_URL'],
-  ['BOTS_AS_TOKEN', 'BOTS_HS_TOKEN', 'SSO_ISSUER_URL']
+  [
+    'BOTS_AS_TOKEN',
+    'BOTS_HS_TOKEN',
+    'SSO_ISSUER_URL',
+    'SSO_CLIENT_ID',
+    'SSO_CLIENT_SECRET',
+    'SSO_BOT_CLIENT_IDS'
+  ]
 ] as const
 
 const configSchema = z
@@ -52,6 +59,10 @@ const configSchema = z
     BOTS_HS_TOKEN: z.string().min(1).optional(),
     BOTS_SENDER_LOCALPART: z.string().min(1).default('_twake_bots'),
     SSO_ISSUER_URL: url(/^https?$/).optional(),
+    SSO_CLIENT_ID: z.string().min(1).optional(),
+    SSO_CLIENT_SECRET: z.string().min(1).optional(),
+    SSO_BOT_CLIENT_IDS: z.string().min(1).optional(),
+    TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(0),
     MEET_DELIVERIES_SECRET: z.string().min(1).optional(),
     HTTP_HOST: z.string().min(1).default('0.0.0.0'),
     HTTP_PORT: z.coerce.number().int().min(1).max(65535).default(8080),

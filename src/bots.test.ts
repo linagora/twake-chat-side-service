@@ -102,7 +102,8 @@ function fakes() {
     bots: store,
     homeserver,
     hsToken: HS_TOKEN,
-    rateLimit: new RateLimit(1000)
+    rateLimit: new RateLimit(1000),
+    ipRateLimit: new RateLimit(1000)
   } satisfies BotsDeps
 }
 
@@ -182,6 +183,61 @@ describe('when the deployment serves no bots', () => {
       expect([url, response.statusCode]).toEqual([url, 404])
     }
     expect(deps.sso.emailOf).not.toHaveBeenCalled()
+  })
+})
+
+describe('before the caller is known', () => {
+  it('limits each address, answering 429 with Retry-After before any call to the SSO or the directory', async () => {
+    const server = app({ ipRateLimit: new RateLimit(2) })
+    const hit = (
+      remoteAddress: string,
+      headers: Record<string, string> = HEADERS
+    ) => server.inject({ method: 'GET', url: '/bots', headers, remoteAddress })
+
+    expect((await hit('198.51.100.1')).statusCode).toBe(200)
+    expect((await hit('198.51.100.1', {})).statusCode).toBe(401)
+    deps.sso.emailOf.mockClear()
+    deps.directory.localpartOfEmail.mockClear()
+    const limited = await hit('198.51.100.1')
+
+    expect(limited.statusCode).toBe(429)
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0)
+    expect(deps.sso.emailOf).not.toHaveBeenCalled()
+    expect(deps.directory.localpartOfEmail).not.toHaveBeenCalled()
+    expect((await hit('198.51.100.2')).statusCode).toBe(200)
+  })
+
+  it('knows the owner of a token for a minute: one SSO call and one directory lookup for two requests', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const server = app()
+      const get = () =>
+        server.inject({ method: 'GET', url: '/bots', headers: HEADERS })
+
+      expect((await get()).statusCode).toBe(200)
+      vi.setSystemTime(Date.now() + 59_000)
+      expect((await get()).statusCode).toBe(200)
+
+      expect(deps.sso.emailOf).toHaveBeenCalledTimes(1)
+      expect(deps.directory.localpartOfEmail).toHaveBeenCalledTimes(1)
+
+      vi.setSystemTime(Date.now() + 2_000)
+      expect((await get()).statusCode).toBe(200)
+      expect(deps.sso.emailOf).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not remember a token the SSO rejected', async () => {
+    const server = app()
+    const get = () =>
+      server.inject({ method: 'GET', url: '/bots', headers: as('stale') })
+
+    expect((await get()).statusCode).toBe(401)
+    expect((await get()).statusCode).toBe(401)
+
+    expect(deps.sso.emailOf).toHaveBeenCalledTimes(2)
   })
 })
 

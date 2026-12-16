@@ -26,7 +26,12 @@ const EXPECTED = {
 
 type Homeserver = Pick<
   BotsHomeserver,
-  'devices' | 'deleteDevice' | 'backupVersion' | 'masterKey'
+  | 'devices'
+  | 'deleteDevice'
+  | 'backupVersion'
+  | 'masterKey'
+  | 'deactivate'
+  | 'deactivatedOwners'
 >
 
 let testDb: TestDb
@@ -49,7 +54,11 @@ function homeserver(): {
     backupVersion: vi.fn<Homeserver['backupVersion']>(() =>
       Promise.resolve('v1')
     ),
-    masterKey: vi.fn<Homeserver['masterKey']>(() => Promise.resolve('MASTER'))
+    masterKey: vi.fn<Homeserver['masterKey']>(() => Promise.resolve('MASTER')),
+    deactivate: vi.fn<Homeserver['deactivate']>(() => Promise.resolve()),
+    deactivatedOwners: vi.fn<Homeserver['deactivatedOwners']>(() =>
+      Promise.resolve([])
+    )
   }
 }
 
@@ -474,5 +483,106 @@ describe('watchBots', () => {
     await new Promise(resolve => setTimeout(resolve, 80))
 
     expect(hs.devices.mock.calls.length).toBe(calls)
+  })
+})
+
+describe('watchBots, the owners that were deactivated', () => {
+  const BOB = '@bob:example.org'
+  const BOBS = '@bot.bob.helper:example.org'
+  let stop: (() => void) | undefined
+  afterEach(() => {
+    stop?.()
+  })
+
+  async function bobsBot() {
+    await store.add({ userId: BOBS, owner: BOB, name: 'helper' }, 5)
+  }
+  const ids = async () =>
+    (await pool<{ userId: string }[]>`select user_id as "userId" from bots`)
+      .map(row => row.userId)
+      .sort()
+
+  it('sends each pass the distinct owners of the bots', async () => {
+    const hs = homeserver()
+    await watchedBot(HELPER)
+    await store.add({ userId: OTHER, owner: ALICE, name: 'other' }, 5)
+    await bobsBot()
+
+    stop = watchBots({ bots: store, homeserver: hs, intervalMs: 60_000 })
+
+    await vi.waitFor(() => {
+      expect(hs.deactivatedOwners).toHaveBeenCalled()
+    })
+    expect([...(hs.deactivatedOwners.mock.calls[0]?.[0] ?? [])].sort()).toEqual(
+      [ALICE, BOB]
+    )
+  })
+
+  it('deletes every bot of each owner the homeserver names, and only theirs', async () => {
+    const hs = homeserver()
+    await watchedBot(HELPER)
+    await store.add({ userId: OTHER, owner: ALICE, name: 'other' }, 5)
+    await bobsBot()
+    hs.deactivatedOwners.mockResolvedValue([ALICE])
+
+    stop = watchBots({ bots: store, homeserver: hs, intervalMs: 60_000 })
+
+    await vi.waitFor(async () => {
+      expect(await ids()).toEqual([BOBS])
+    })
+    expect(hs.deactivate.mock.calls.map(([id]) => id).sort()).toEqual([
+      HELPER,
+      OTHER
+    ])
+    expect(deleted).toContain(`${HELPER} SUPERVISION`)
+  })
+
+  it('goes on with the other bots and owners when one deletion fails, and logs it under err', async () => {
+    const hs = homeserver()
+    const warn = vi.fn<(fields: object, message: string) => void>()
+    await watchedBot(HELPER)
+    await store.add({ userId: OTHER, owner: ALICE, name: 'other' }, 5)
+    await bobsBot()
+    hs.deactivatedOwners.mockResolvedValue([ALICE, BOB])
+    hs.deactivate.mockImplementation(id =>
+      id === HELPER
+        ? Promise.reject(new UpstreamError('homeserver', 'down'))
+        : Promise.resolve()
+    )
+
+    stop = watchBots({
+      bots: store,
+      homeserver: hs,
+      intervalMs: 60_000,
+      log: { warn }
+    })
+
+    await vi.waitFor(async () => {
+      expect(await ids()).toEqual([HELPER])
+    })
+    const failure = warn.mock.calls.find(([fields]) => 'err' in fields)
+    expect(failure).toBeDefined()
+  })
+
+  it('changes nothing, and logs under err, when the homeserver cannot say', async () => {
+    const hs = homeserver()
+    const warn = vi.fn<(fields: object, message: string) => void>()
+    await watchedBot(HELPER)
+    hs.deactivatedOwners.mockRejectedValue(
+      new UpstreamError('homeserver', 'down')
+    )
+
+    stop = watchBots({
+      bots: store,
+      homeserver: hs,
+      intervalMs: 60_000,
+      log: { warn }
+    })
+
+    await vi.waitFor(() => {
+      expect(warn.mock.calls.some(([fields]) => 'err' in fields)).toBe(true)
+    })
+    expect(await ids()).toEqual([HELPER])
+    expect(hs.deactivate).not.toHaveBeenCalled()
   })
 })
