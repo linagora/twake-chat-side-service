@@ -65,7 +65,8 @@ override must keep the `--import`, or Sentry gets nothing.
   their own and a request may cost several reads of Synapse: a limit per IP at
   the ingress is required before they are exposed.
 - `POST /analytics/server-stats/<token>`: the usage stats of Synapse, without
-  OpenID (see [Analytics](#analytics)).
+  OpenID (see [Analytics](#analytics)), and `POST /analytics/server-stats/<token>/clients`,
+  the active devices per Matrix client (see [Synapse usage stats](#synapse-usage-stats)).
 - `POST /activity/events` (and its former name `/analytics/events`, which
   content blockers drop): the product analytics of Twake Chat (see
   [Analytics](#analytics)), with the OpenID token like the routes above.
@@ -493,3 +494,13 @@ In `homeserver.yaml`:
 report_stats: true
 report_stats_endpoint: https://<side service>/analytics/server-stats/<token>
 ```
+
+`POST /analytics/server-stats/<token>/clients` takes, once a day, the active
+devices per Matrix client: `{ homeserver, timestamp, clients: [{ client,
+active_7d, active_30d }] }` (at most 200 clients, `client` in `[a-z][a-z0-9_]*`,
+48 characters at most). The checks are those of the route above, and an invalid
+entry answers 400 and publishes nothing. It publishes one `client_devices_counted`
+event per client (category `background`) with `client`, `active_7d`, `active_30d`
+and the `deployment`. The Synapse module `twake_client_stats` (`synapse-module/`
+of linagora/twake-space-chat) calls it, with its `stats_token` set to
+`SERVER_STATS_TOKEN`.
