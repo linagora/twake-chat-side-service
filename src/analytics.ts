@@ -107,6 +107,19 @@ const stats = z.looseObject({
     .max(8.64e12 / 1000)
 })
 
+/** One report per client: a Synapse module counts the active devices of each. */
+const clientStats = stats.extend({
+  clients: z
+    .array(
+      z.object({
+        client: z.string().regex(/^[a-z][a-z0-9_]{0,47}$/),
+        active_7d: z.int().min(0),
+        active_30d: z.int().min(0)
+      })
+    )
+    .max(200)
+})
+
 /** The numeric counters of the whitelist, nothing else. */
 function counters(stats: Record<string, unknown>): Record<string, number> {
   const found: Record<string, number> = {}
@@ -274,38 +287,57 @@ export function registerAnalytics(app: HttpServer, deps: AnalyticsDeps): void {
       return reply.code(202).send()
     })
   }
+  /** One report of Synapse: checked as the stats route, then one activity per item. */
+  const statsRoute = <T extends z.infer<typeof stats>>(
+    token: string,
+    suffix: string,
+    schema: z.ZodType<T>,
+    activities: (data: T) => { action: string; properties: object }[]
+  ): void => {
+    // Synapse sends no authorization: the secret is in the path, and a wrong one looks absent.
+    app.post<{ Params: { token: string } }>(
+      `${STATS_PATH}/:token${suffix}`,
+      async (request, reply) => {
+        if (!sameToken(request.params.token, token))
+          return reply.code(404).send()
+        const parsed = schema.safeParse(request.body)
+        if (!parsed.success)
+          return reply
+            .code(400)
+            .send(matrixError('M_INVALID_PARAM', 'Invalid report'))
+        if (parsed.data.homeserver !== deps.serverName)
+          return reply
+            .code(403)
+            .send(
+              matrixError('M_FORBIDDEN', 'Not the stats of this homeserver')
+            )
+        const at = new Date(parsed.data.timestamp * 1000).toISOString()
+        for (const activity of activities(parsed.data))
+          if (deps.publisher)
+            enqueue(deps.publisher, request.log, at, {
+              category: 'background',
+              action: activity.action,
+              properties: {
+                ...activity.properties,
+                deployment: deps.serverName
+              }
+            })
+        return reply.code(202).send()
+      }
+    )
+  }
   const { serverStatsToken } = deps
   if (!serverStatsToken) return
-  // Synapse sends no authorization: the secret is in the path, and a wrong one looks absent.
-  app.post<{ Params: { token: string } }>(
-    `${STATS_PATH}/:token`,
-    async (request, reply) => {
-      if (!sameToken(request.params.token, serverStatsToken))
-        return reply.code(404).send()
-      const parsed = stats.safeParse(request.body)
-      if (!parsed.success)
-        return reply
-          .code(400)
-          .send(matrixError('M_INVALID_PARAM', 'Invalid timestamp'))
-      if (parsed.data.homeserver !== deps.serverName)
-        return reply
-          .code(403)
-          .send(matrixError('M_FORBIDDEN', 'Not the stats of this homeserver'))
-      if (deps.publisher)
-        enqueue(
-          deps.publisher,
-          request.log,
-          new Date(parsed.data.timestamp * 1000).toISOString(),
-          {
-            category: 'background',
-            action: 'server_stats_reported',
-            properties: {
-              ...counters(parsed.data),
-              deployment: deps.serverName
-            }
-          }
-        )
-      return reply.code(202).send()
+  statsRoute(serverStatsToken, '', stats, data => [
+    {
+      action: 'server_stats_reported',
+      properties: counters(data)
     }
+  ])
+  statsRoute(serverStatsToken, '/clients', clientStats, data =>
+    data.clients.map(client => ({
+      action: 'client_devices_counted',
+      properties: client
+    }))
   )
 }

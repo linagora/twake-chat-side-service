@@ -958,3 +958,303 @@ describe('POST /analytics/server-stats/:token', () => {
     ).toBe(true)
   })
 })
+
+/**
+ * The clients of the homeserver: a Synapse module posts once a day the count of
+ * active devices per client. `POST /analytics/server-stats/:token/clients`, served
+ * with the same token as the stats of Synapse; one activity per client.
+ */
+describe('POST /analytics/server-stats/:token/clients', () => {
+  const TOKEN = 's3cr3t-0f-the-phone-home'
+  const TIMESTAMP = NOW / 1000
+  const CLIENTS = [
+    { client: 'twake_chat', active_7d: 12, active_30d: 20 },
+    { client: 'element_android', active_7d: 3, active_30d: 5 }
+  ]
+  const BODY = {
+    homeserver: 'example.org',
+    timestamp: TIMESTAMP,
+    clients: CLIENTS
+  }
+
+  function post(
+    payload: unknown,
+    overrides: Record<string, unknown> = {},
+    token: string = TOKEN
+  ) {
+    const server = createServer({
+      logger: pino({ level: 'silent' }),
+      isReady: () => Promise.resolve(true)
+    })
+    registerAnalytics(server, {
+      ...deps,
+      serverStatsToken: TOKEN,
+      ...overrides
+    })
+    return server.inject({
+      method: 'POST',
+      url: `/analytics/server-stats/${token}/clients`,
+      payload: payload as Record<string, unknown>
+    })
+  }
+
+  const published = () => deps.publisher.publish.mock.calls.map(call => call[1])
+
+  it('publishes one activity per client, and answers 202', async () => {
+    const response = await post(BODY)
+
+    expect(response.statusCode).toBe(202)
+    await vi.waitFor(() => {
+      expect(deps.publisher.publish).toHaveBeenCalledTimes(2)
+    })
+    const events = published()
+    expect(events.map(event => event.data)).toEqual([
+      {
+        category: 'background',
+        action: 'client_devices_counted',
+        properties: {
+          client: 'twake_chat',
+          active_7d: 12,
+          active_30d: 20,
+          deployment: 'example.org'
+        }
+      },
+      {
+        category: 'background',
+        action: 'client_devices_counted',
+        properties: {
+          client: 'element_android',
+          active_7d: 3,
+          active_30d: 5,
+          deployment: 'example.org'
+        }
+      }
+    ])
+    for (const event of events) {
+      expect(event).toMatchObject({
+        type: 'com.twake.chat.user.active.v1',
+        source: 'twake://chat',
+        time: '2026-10-27T10:00:00.000Z'
+      })
+    }
+  })
+
+  it('takes the time of the events from the timestamp, in seconds', async () => {
+    await post({ ...BODY, timestamp: TIMESTAMP - 3 * 3600 })
+
+    await vi.waitFor(() => {
+      expect(deps.publisher.publish).toHaveBeenCalledTimes(2)
+    })
+    for (const event of published())
+      expect(Date.parse(String(event.time))).toBe(NOW - 3 * 3_600_000)
+  })
+
+  it('publishes no actor, no visit and no platform', async () => {
+    await post(BODY)
+
+    await vi.waitFor(() => {
+      expect(deps.publisher.publish).toHaveBeenCalledTimes(2)
+    })
+    for (const event of published())
+      for (const key of [
+        'twakeactor',
+        'twakeactorid',
+        'twakeorg',
+        'data.visit',
+        'data.platform'
+      ])
+        expect(event, key).not.toHaveProperty(key)
+  })
+
+  it('keeps the deployment of the service and publishes no field it does not know', async () => {
+    await post({
+      ...BODY,
+      clients: [
+        {
+          ...CLIENTS[0],
+          deployment: 'elsewhere.org',
+          user_id: '@alice:example.org'
+        }
+      ]
+    })
+
+    await vi.waitFor(() => {
+      expect(deps.publisher.publish).toHaveBeenCalledTimes(1)
+    })
+    expect(published()[0]).toMatchObject({
+      data: { properties: { deployment: 'example.org' } }
+    })
+    expect(published()[0]).not.toHaveProperty('data.properties.user_id')
+  })
+
+  it('answers 202 and publishes nothing for an empty list', async () => {
+    const response = await post({ ...BODY, clients: [] })
+
+    expect(response.statusCode).toBe(202)
+    expect(deps.publisher.publish).not.toHaveBeenCalled()
+  })
+
+  it('accepts 200 clients and refuses 201', async () => {
+    const many = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        client: 'client_' + String(index),
+        active_7d: 1,
+        active_30d: 2
+      }))
+
+    expect((await post({ ...BODY, clients: many(200) })).statusCode).toBe(202)
+    deps.publisher.publish.mockClear()
+    const response = await post({ ...BODY, clients: many(201) })
+
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toMatchObject({ errcode: 'M_INVALID_PARAM' })
+    expect(deps.publisher.publish).not.toHaveBeenCalled()
+  })
+
+  it('accepts a client name of 1 to 48 characters', async () => {
+    const response = await post({
+      ...BODY,
+      clients: [
+        { client: 'a', active_7d: 0, active_30d: 0 },
+        { client: `a${'b'.repeat(47)}`, active_7d: 0, active_30d: 0 },
+        { client: 'a_1', active_7d: 0, active_30d: 0 }
+      ]
+    })
+
+    expect(response.statusCode).toBe(202)
+    await vi.waitFor(() => {
+      expect(deps.publisher.publish).toHaveBeenCalledTimes(3)
+    })
+  })
+
+  const INVALID: [string, unknown][] = [
+    ['no body', undefined],
+    ['no clients', { homeserver: 'example.org', timestamp: TIMESTAMP }],
+    ['clients that is not a list', { ...BODY, clients: 'twake_chat' }],
+    ['no timestamp', { homeserver: 'example.org', clients: CLIENTS }],
+    ['a timestamp in text', { ...BODY, timestamp: '1792000000' }],
+    ['a negative timestamp', { ...BODY, timestamp: -1 }],
+    ['a timestamp beyond the bounds', { ...BODY, timestamp: 8.64e12 }]
+  ]
+  it.each(INVALID)('answers 400 M_INVALID_PARAM for %s', async (_, body) => {
+    const response = await post(body)
+
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toMatchObject({ errcode: 'M_INVALID_PARAM' })
+    expect(deps.publisher.publish).not.toHaveBeenCalled()
+  })
+
+  const BAD_CLIENTS: [string, unknown][] = [
+    ['an empty name', { client: '', active_7d: 1, active_30d: 1 }],
+    ['a name in capitals', { client: 'Element', active_7d: 1, active_30d: 1 }],
+    [
+      'a name that starts with a digit',
+      { client: '1x', active_7d: 1, active_30d: 1 }
+    ],
+    ['a name with a dash', { client: 'a-b', active_7d: 1, active_30d: 1 }],
+    ['a name with a space', { client: 'a b', active_7d: 1, active_30d: 1 }],
+    [
+      'a name of 49 characters',
+      { client: `a${'b'.repeat(48)}`, active_7d: 1, active_30d: 1 }
+    ],
+    ['a name that is not text', { client: 7, active_7d: 1, active_30d: 1 }],
+    ['no name', { active_7d: 1, active_30d: 1 }],
+    [
+      'a negative count of 7 days',
+      { client: 'x', active_7d: -1, active_30d: 1 }
+    ],
+    [
+      'a negative count of 30 days',
+      { client: 'x', active_7d: 1, active_30d: -1 }
+    ],
+    [
+      'a count that is not whole',
+      { client: 'x', active_7d: 1.5, active_30d: 1 }
+    ],
+    ['a count in text', { client: 'x', active_7d: '1', active_30d: 1 }],
+    ['no count of 7 days', { client: 'x', active_30d: 1 }],
+    ['no count of 30 days', { client: 'x', active_7d: 1 }],
+    ['an entry that is not an object', 'x']
+  ]
+  it.each(BAD_CLIENTS)(
+    'drops the whole report for %s, valid clients included',
+    async (_, bad) => {
+      const response = await post({ ...BODY, clients: [...CLIENTS, bad] })
+
+      expect(response.statusCode).toBe(400)
+      expect(response.json()).toMatchObject({ errcode: 'M_INVALID_PARAM' })
+      // the publication is queued after the answer: let it run before looking
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(deps.publisher.publish).not.toHaveBeenCalled()
+    }
+  )
+
+  it('refuses the clients of another homeserver', async () => {
+    for (const homeserver of ['other.org', 'example.org.evil', undefined]) {
+      const response = await post({ ...BODY, homeserver })
+
+      expect(response.statusCode, String(homeserver)).toBe(403)
+      expect(response.json(), String(homeserver)).toMatchObject({
+        errcode: 'M_FORBIDDEN'
+      })
+    }
+    expect(deps.publisher.publish).not.toHaveBeenCalled()
+  })
+
+  it('needs no OpenID token: Synapse sends none', async () => {
+    expect((await post(BODY)).statusCode).toBe(202)
+    expect(deps.openId.userOf).not.toHaveBeenCalled()
+  })
+
+  it('looks absent with a wrong token', async () => {
+    for (const token of ['wrong', `${TOKEN}x`]) {
+      expect((await post(BODY, {}, token)).statusCode, token).toBe(404)
+    }
+    expect(deps.publisher.publish).not.toHaveBeenCalled()
+  })
+
+  it('looks absent when the deployment sets no token', async () => {
+    for (const serverStatsToken of [undefined, null, '']) {
+      const response = await post(BODY, { serverStatsToken })
+      expect(response.statusCode, String(serverStatsToken)).toBe(404)
+    }
+    expect((await post(BODY, { serverStatsToken: '' }, '')).statusCode).toBe(
+      404
+    )
+    expect(deps.publisher.publish).not.toHaveBeenCalled()
+  })
+
+  it('answers 202 and publishes nothing without a broker', async () => {
+    const response = await post(BODY, { publisher: null })
+
+    expect(response.statusCode).toBe(202)
+    expect(deps.publisher.publish).not.toHaveBeenCalled()
+  })
+
+  it('answers 202 when the broker fails', async () => {
+    deps.publisher.publish.mockRejectedValue(new Error('down'))
+    expect((await post(BODY)).statusCode).toBe(202)
+  })
+
+  it('never writes the token in its logs, right or wrong', async () => {
+    for (const token of [TOKEN, 'a-guess-that-is-almost-the-secret']) {
+      const lines: string[] = []
+      const server = createServer({
+        logger: pino(
+          { level: 'trace' },
+          { write: (line: string) => lines.push(line) }
+        ),
+        isReady: () => Promise.resolve(true)
+      })
+      registerAnalytics(server, { ...deps, serverStatsToken: TOKEN })
+      await server.inject({
+        method: 'POST',
+        url: `/analytics/server-stats/${token}/clients`,
+        payload: BODY
+      })
+
+      expect(lines.length).toBeGreaterThan(0)
+      for (const line of lines) expect(line).not.toContain(token)
+    }
+  })
+})
