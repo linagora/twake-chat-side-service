@@ -1,0 +1,18 @@
+# Second Synapse registration of the service (app_service_config_files), for the
+# bot accounts people make in Twake Chat (docs/deploy.md). Keep it apart from
+# registration.example.yaml: its tokens are BOTS_AS_TOKEN and BOTS_HS_TOKEN.
+id: twake-chat-side-service-bots
+as_token: '<BOTS_AS_TOKEN>'
+hs_token: '<BOTS_HS_TOKEN>'
+sender_localpart: _twake_bots
+# No events: the service answers none.
+url: null
+rate_limited: false
+# No io.element.msc4190 flag, on purpose: with it Synapse refuses
+# m.login.application_service, so no agent could get a token.
+namespaces:
+  users:
+    - exclusive: true
+      regex: '@bot\..*:example\.org'
+  aliases: []
+  rooms: []

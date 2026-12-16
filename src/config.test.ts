@@ -23,8 +23,10 @@ describe('loadConfig', () => {
       ASSISTANTS_SCOPE: 'openid',
       ASSISTANTS_REQUESTS_PER_MINUTE: 60,
       ANALYTICS_BATCHES_PER_MINUTE: 60,
+      BOTS_SENDER_LOCALPART: '_twake_bots',
       HTTP_HOST: '0.0.0.0',
       HTTP_PORT: 8080,
+      TRUST_PROXY_HOPS: 0,
       LOG_LEVEL: 'info'
     })
   })
@@ -128,5 +130,43 @@ describe('loadConfig', () => {
     expect(
       loadConfig({ ...REQUIRED, MEET_DELIVERIES_SECRET: '' })
     ).not.toHaveProperty('MEET_DELIVERIES_SECRET')
+  })
+
+  it('serves the bots with their two tokens, the SSO issuer, the client of the service and the clients allowed to call, only', () => {
+    const bots = {
+      BOTS_AS_TOKEN: 'bots-as',
+      BOTS_HS_TOKEN: 'bots-hs',
+      SSO_ISSUER_URL: 'https://sso.example.org',
+      SSO_CLIENT_ID: 'side-service',
+      SSO_CLIENT_SECRET: 'side-secret',
+      SSO_BOT_CLIENT_IDS: 'chat,chat-dev'
+    }
+
+    expect(loadConfig(REQUIRED)).not.toHaveProperty('BOTS_AS_TOKEN')
+    expect(loadConfig({ ...REQUIRED, ...bots })).toMatchObject({
+      ...bots,
+      BOTS_SENDER_LOCALPART: '_twake_bots'
+    })
+    expect(
+      loadConfig({ ...REQUIRED, ...bots, BOTS_SENDER_LOCALPART: '_bots' })
+    ).toMatchObject({ BOTS_SENDER_LOCALPART: '_bots' })
+    for (const missing of Object.keys(bots) as (keyof typeof bots)[]) {
+      const { [missing]: _left, ...rest } = bots
+      expect(() => loadConfig({ ...REQUIRED, ...rest })).toThrow(
+        `${missing}: required with the others`
+      )
+    }
+  })
+
+  it('trusts no proxy unless told how many hops there are, an integer', () => {
+    expect(loadConfig(REQUIRED)).toMatchObject({ TRUST_PROXY_HOPS: 0 })
+    expect(loadConfig({ ...REQUIRED, TRUST_PROXY_HOPS: '2' })).toMatchObject({
+      TRUST_PROXY_HOPS: 2
+    })
+    for (const bad of ['-1', '1.5', 'many']) {
+      expect(() => loadConfig({ ...REQUIRED, TRUST_PROXY_HOPS: bad })).toThrow(
+        'TRUST_PROXY_HOPS'
+      )
+    }
   })
 })

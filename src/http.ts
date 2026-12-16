@@ -83,6 +83,8 @@ function loggableUrl(url: string): string {
 export function createServer(deps: {
   logger: Logger
   isReady: () => Promise<boolean>
+  /** Proxies in front of the service whose X-Forwarded-For is believed; none by default. */
+  trustProxyHops?: number
 }) {
   const app = Fastify({
     loggerInstance: deps.logger.child(
@@ -100,7 +102,8 @@ export function createServer(deps: {
     logController: new LogController({
       disableRequestLogging: request => request.url.startsWith('/health/')
     }),
-    genReqId
+    genReqId,
+    trustProxy: (_address, hop) => hop < (deps.trustProxyHops ?? 0)
   })
 
   app.setErrorHandler(

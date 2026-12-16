@@ -66,12 +66,15 @@ export function call(
   service: string,
   url: string,
   init: RequestInit = {},
-  timeoutMs = UPSTREAM_TIMEOUT_MS
+  timeoutMs = UPSTREAM_TIMEOUT_MS,
+  fetcher: typeof fetch = fetch
 ): Promise<Response> {
-  return send(service, url, {
-    ...init,
-    signal: AbortSignal.timeout(timeoutMs)
-  })
+  return send(
+    service,
+    url,
+    { ...init, signal: AbortSignal.timeout(timeoutMs) },
+    fetcher
+  )
 }
 
 /** `call` whose timeout ends with the headers: the body, a media, streams as long as it takes. */
@@ -96,10 +99,11 @@ export async function callForStream(
 async function send(
   service: string,
   url: string,
-  init: RequestInit
+  init: RequestInit,
+  fetcher: typeof fetch = fetch
 ): Promise<Response> {
   try {
-    return await fetch(url, init)
+    return await fetcher(url, init)
   } catch (err) {
     throw new UpstreamError(
       service,

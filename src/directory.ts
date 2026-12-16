@@ -68,8 +68,39 @@ export class Directory {
   }
 
   async entry(localpart: string): Promise<DirectoryEntry> {
-    const { url, base, bindDn, bindPassword, uidAttribute, orgAttribute } =
-      this.#settings
+    const { uidAttribute, orgAttribute } = this.#settings
+    const found = await this.#search(
+      uidAttribute === 'mail'
+        ? new SubstringFilter({ attribute: 'mail', initial: `${localpart}@` })
+        : new EqualityFilter({ attribute: uidAttribute, value: localpart }),
+      orgAttribute ? [orgAttribute] : []
+    )
+
+    return readEntry(found.length === 1 ? found[0] : undefined, orgAttribute)
+  }
+
+  /** The Matrix localpart of the one entry that holds the email, null when none or several do. */
+  async localpartOfEmail(email: string): Promise<string | null> {
+    const { uidAttribute } = this.#settings
+    const found = await this.#search(
+      new EqualityFilter({ attribute: 'mail', value: email }),
+      [uidAttribute]
+    )
+    if (found.length !== 1) return null
+    if (uidAttribute === 'mail') return email.split('@')[0] ?? null
+
+    const uid = Object.entries(found[0] ?? {}).find(
+      ([name]) => name.toLowerCase() === uidAttribute.toLowerCase()
+    )
+
+    return single(uid?.[1])
+  }
+
+  async #search(
+    filter: EqualityFilter | SubstringFilter,
+    extra: string[]
+  ): Promise<Record<string, unknown>[]> {
+    const { url, base, bindDn, bindPassword } = this.#settings
     const client = new Client({
       url,
       timeout: UPSTREAM_TIMEOUT_MS,
@@ -81,26 +112,17 @@ export class Directory {
       }
       const { searchEntries } = await client.search(base, {
         scope: 'sub',
-        filter:
-          uidAttribute === 'mail'
-            ? new SubstringFilter({
-                attribute: 'mail',
-                initial: `${localpart}@`
-              })
-            : new EqualityFilter({ attribute: uidAttribute, value: localpart }),
+        filter,
         attributes: [
           'mail',
           'twakeWorkspaceUrl',
           'workspaceUrl',
           'entryUUID',
-          ...(orgAttribute ? [orgAttribute] : [])
+          ...extra
         ]
       })
 
-      return readEntry(
-        searchEntries.length === 1 ? searchEntries[0] : undefined,
-        orgAttribute
-      )
+      return searchEntries
     } catch (err) {
       throw new UpstreamError(
         'directory',

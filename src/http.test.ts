@@ -98,4 +98,24 @@ describe('createServer', () => {
       unsupported.json<{ errcode: string }>().errcode
     ]).toEqual([415, 'M_UNKNOWN'])
   })
+
+  it('takes the address of the caller from X-Forwarded-For only for the hops it is told to trust', async () => {
+    const via = async (trustProxyHops?: number) => {
+      const app = createServer({
+        logger: pino({ level: 'silent' }),
+        isReady: () => Promise.resolve(true),
+        ...(trustProxyHops !== undefined && { trustProxyHops })
+      })
+      app.get('/ip', request => ({ ip: request.ip }))
+      const response = await app.inject({
+        url: '/ip',
+        headers: { 'x-forwarded-for': '203.0.113.9' }
+      })
+      return response.json<{ ip: string }>().ip
+    }
+
+    expect(await via()).toBe('127.0.0.1')
+    expect(await via(0)).toBe('127.0.0.1')
+    expect(await via(1)).toBe('203.0.113.9')
+  })
 })

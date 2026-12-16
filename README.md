@@ -2,8 +2,20 @@
 
 Matrix application service of Twake Chat. It issues the call tokens through
 Meet, relays the assistants to twake-harness, serves the public pages of the
-rooms open to all and publishes the activity of the rooms for the platform.
+rooms open to all, publishes the activity of the rooms for the platform and
+keeps the bot accounts people make for their AI agents.
 Deploying it: [docs/deploy.md](docs/deploy.md).
+
+## Bots
+
+A bot gets its AGENT token (`POST /bots/<userId>/agent`) only once it has a key
+backup and a master cross-signing key; the service then records both and the
+AGENT device. Every 60 s it compares each such bot with that record, through
+the Matrix API alone: a changed master key (`identity_changed`), a changed or
+missing backup (`backup_changed`) or a device that is neither SUPERVISION nor
+the recorded AGENT (`unknown_device`) suspends the bot, deleting its AGENT and
+unknown devices. `GET /bots` then lists it with `status: "suspended"` and
+`suspendedReason`; a new AGENT token, once it is ready again, reactivates it.
 
 ## Development
 

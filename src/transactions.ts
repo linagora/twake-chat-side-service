@@ -24,7 +24,7 @@ export interface TransactionsDeps {
 const params = z.object({ txnId: z.string().min(1) })
 const body = z.looseObject({ events: z.array(z.unknown()) })
 
-function isSameToken(given: string, expected: string): boolean {
+export function isSameToken(given: string, expected: string): boolean {
   const a = Buffer.from(given)
   const b = Buffer.from(expected)
 

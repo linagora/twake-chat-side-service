@@ -5,6 +5,10 @@ import postgres from 'postgres'
 import { ChatActivity } from './activity.ts'
 import { ANALYTICS_EXCHANGE, registerAnalytics } from './analytics.ts'
 import { RateLimit, registerAssistants } from './assistants.ts'
+import { registerBots } from './bots.ts'
+import { BotsHomeserver } from './bots-homeserver.ts'
+import { Bots } from './bots-store.ts'
+import { watchBots } from './bots-watch.ts'
 import { amqpClient, publisherOn } from './broker.ts'
 import { CallRooms } from './call-rooms.ts'
 import { loadConfig } from './config.ts'
@@ -25,6 +29,7 @@ import { OpenId } from './openid.ts'
 import { registerPublicPages } from './public-pages.ts'
 import { RoomReader } from './room-reader.ts'
 import { registerSfuGet } from './sfu-get.ts'
+import { Sso } from './sso.ts'
 import { registerTransactions } from './transactions.ts'
 
 // Readiness answers 503 this long before the server closes, so the load
@@ -32,6 +37,8 @@ import { registerTransactions } from './transactions.ts'
 const DRAIN_MS = 5000
 const SHUTDOWN_DEADLINE_MS = 25_000
 const BILLING_CLOSE_MS = 5000
+const BOTS_WATCH_MS = 60_000
+const IP_REQUESTS_PER_MINUTE = 600
 
 const config = loadConfig()
 const logger = createLogger({
@@ -56,6 +63,8 @@ const sql = connect()
 const probe = connect(1)
 const callRooms = new CallRooms(sql)
 await callRooms.migrate()
+const bots = new Bots(sql)
+await bots.migrate()
 const scribePlans = config.BILLING_AMQP_URL ? new ScribePlans(sql) : null
 await scribePlans?.migrate()
 
@@ -63,6 +72,7 @@ let accepting = false
 const server = createServer({
   logger,
   // A database that holds the connection without answering is not ready either
+  trustProxyHops: config.TRUST_PROXY_HOPS,
   isReady: () =>
     Promise.race([
       probe`select 1`.then(() => accepting),
@@ -139,6 +149,41 @@ registerAssistants(server, {
       : null,
   rateLimit: new RateLimit(config.ASSISTANTS_REQUESTS_PER_MINUTE)
 })
+const {
+  BOTS_AS_TOKEN: botsAsToken,
+  BOTS_HS_TOKEN: botsHsToken,
+  SSO_ISSUER_URL: ssoUrl,
+  SSO_CLIENT_ID: ssoClientId,
+  SSO_CLIENT_SECRET: ssoClientSecret,
+  SSO_BOT_CLIENT_IDS: ssoBotClientIds
+} = config
+const botsHomeserver =
+  botsAsToken && botsHsToken && ssoUrl
+    ? new BotsHomeserver({
+        url: config.MATRIX_HOMESERVER_URL,
+        asToken: botsAsToken,
+        senderLocalpart: config.BOTS_SENDER_LOCALPART,
+        serverName: config.MATRIX_SERVER_NAME,
+        hsToken: botsHsToken
+      })
+    : null
+registerBots(server, {
+  serverName: config.MATRIX_SERVER_NAME,
+  sso: new Sso(ssoUrl ?? '', fetch, {
+    clientId: ssoClientId ?? '',
+    clientSecret: ssoClientSecret ?? '',
+    botClientIds: (ssoBotClientIds ?? '')
+      .split(',')
+      .map(id => id.trim())
+      .filter(Boolean)
+  }),
+  directory,
+  bots,
+  homeserver: botsHomeserver,
+  hsToken: botsHsToken ?? null,
+  rateLimit: new RateLimit(config.ASSISTANTS_REQUESTS_PER_MINUTE),
+  ipRateLimit: new RateLimit(IP_REQUESTS_PER_MINUTE)
+})
 registerFeatures(server, {
   serverName: config.MATRIX_SERVER_NAME,
   openId,
@@ -181,8 +226,17 @@ if (billing && scribePlans) {
     logger.error({ err }, 'billing messages not consumed')
   })
 }
+const stopWatchingBots = botsHomeserver
+  ? watchBots({
+      bots,
+      homeserver: botsHomeserver,
+      intervalMs: BOTS_WATCH_MS,
+      log: logger
+    })
+  : null
 lifecycle.started(async () => {
   accepting = false
+  stopWatchingBots?.()
   await delay(DRAIN_MS)
   try {
     // Bounded: a broker that does not answer must not eat the shutdown deadline
