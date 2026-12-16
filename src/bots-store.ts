@@ -116,11 +116,16 @@ export class Bots {
       status = 'active', suspended_reason = null where user_id = ${userId}`
   }
 
-  /** False when the bot is gone or already suspended: the first reason stays. */
-  async suspend(userId: string, reason: SuspendedReason): Promise<boolean> {
+  /** False when the bot is gone, already suspended, or holds a state other than `expected` (a token issued meanwhile): the first reason stays. */
+  async suspend(
+    userId: string,
+    reason: SuspendedReason,
+    expected: Expected
+  ): Promise<boolean> {
     const rows = await this.#sql`update bots
       set status = 'suspended', suspended_reason = ${reason}
-      where user_id = ${userId} and status = 'active' returning 1`
+      where user_id = ${userId} and status = 'active'
+        and expected = ${this.#sql.json({ ...expected })}::jsonb returning 1`
     return rows.length > 0
   }
 

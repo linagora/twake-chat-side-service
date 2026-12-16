@@ -178,8 +178,8 @@ describe('Bots supervision', () => {
   it('suspends with a reason once, and the second suspension changes nothing', async () => {
     await bots.snapshot(HELPER, EXPECTED)
 
-    expect(await bots.suspend(HELPER, 'unknown_device')).toBe(true)
-    expect(await bots.suspend(HELPER, 'backup_changed')).toBe(false)
+    expect(await bots.suspend(HELPER, 'unknown_device', EXPECTED)).toBe(true)
+    expect(await bots.suspend(HELPER, 'backup_changed', EXPECTED)).toBe(false)
 
     expect(await bots.find(HELPER)).toMatchObject({
       status: 'suspended',
@@ -188,9 +188,24 @@ describe('Bots supervision', () => {
     expect(await bots.watched()).toEqual([])
   })
 
+  it('suspends only the state the pass compared: a token issued meanwhile makes it a no-op', async () => {
+    await bots.snapshot(HELPER, EXPECTED)
+    const reissued = { ...EXPECTED, masterKey: 'NEWPUB' }
+    await bots.snapshot(HELPER, reissued)
+
+    expect(await bots.suspend(HELPER, 'identity_changed', EXPECTED)).toBe(false)
+
+    expect(await bots.find(HELPER)).toMatchObject({
+      status: 'active',
+      suspendedReason: null,
+      expected: reissued
+    })
+    expect(await bots.suspend(HELPER, 'identity_changed', reissued)).toBe(true)
+  })
+
   it('takes a new snapshot as the end of a suspension', async () => {
     await bots.snapshot(HELPER, EXPECTED)
-    await bots.suspend(HELPER, 'identity_changed')
+    await bots.suspend(HELPER, 'identity_changed', EXPECTED)
 
     await bots.snapshot(HELPER, { ...EXPECTED, masterKey: 'NEWPUB' })
 
@@ -205,7 +220,7 @@ describe('Bots supervision', () => {
   it('lists an active bot as before and a suspended one with its status and reason', async () => {
     await bots.add(bot(ALICE, 'other'), 5)
     await bots.snapshot(HELPER, EXPECTED)
-    await bots.suspend(HELPER, 'backup_changed')
+    await bots.suspend(HELPER, 'backup_changed', EXPECTED)
 
     expect(await bots.list(ALICE)).toEqual([
       {
@@ -220,7 +235,11 @@ describe('Bots supervision', () => {
 
   it('suspends nothing for a bot that does not exist', async () => {
     expect(
-      await bots.suspend('@bot.alice.none:example.org', 'unknown_device')
+      await bots.suspend(
+        '@bot.alice.none:example.org',
+        'unknown_device',
+        EXPECTED
+      )
     ).toBe(false)
   })
 

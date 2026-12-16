@@ -467,6 +467,15 @@ the recorded AGENT (`unknown_device`) suspends the bot, deleting its AGENT and
 unknown devices. `GET /bots` then lists it with `status: "suspended"` and
 `suspendedReason`; a new AGENT token, once it is ready again, reactivates it.
 
+`POST /bots/<userId>/agent` checks the bot the same way first, and answers 409:
+
+- `APP.TWAKE.BOT_IDENTITY_NOT_READY`: the bot has no key backup or master key
+  yet; ask again once its identity is ready.
+- `APP.TWAKE.BOT_SUSPENDED`: the bot drifted from its record. It is suspended
+  now, the reason (`identity_changed`, `backup_changed`, `unknown_device`) is in
+  the message of the body, and no token is given. Ask again for a new token
+  once the bot is ready, which reactivates it.
+
 Nothing is watched without the `BOTS_*` variables.
 
 ## Postgres

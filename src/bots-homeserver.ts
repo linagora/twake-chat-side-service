@@ -66,9 +66,11 @@ export class BotsHomeserver {
   }
 
   async devices(userId: string): Promise<string[]> {
-    const { devices } = await this.#json('GET', '/devices', {
+    const response = await this.#send('GET', '/devices', {
       query: { user_id: userId }
     })
+    if (await isUnknownAccount(response)) return []
+    const { devices } = await readJson('homeserver', '/devices', response)
 
     return Array.isArray(devices)
       ? devices.map(device =>
@@ -104,10 +106,13 @@ export class BotsHomeserver {
   }
 
   async deactivate(userId: string): Promise<void> {
-    await this.#ok('POST', '/account/deactivate', {
+    const response = await this.#send('POST', '/account/deactivate', {
       query: { user_id: userId },
       body: { erase: true }
     })
+    if (!(await isUnknownAccount(response))) {
+      this.#check('/account/deactivate', response)
+    }
   }
 
   /** A private room of the sender alone, where the names of the bots are written. */
@@ -172,6 +177,18 @@ export class BotsHomeserver {
       this.#fetch
     )
   }
+}
+
+/** Synapse answers 404 M_UNKNOWN for an account that does not exist. */
+async function isUnknownAccount(response: Response): Promise<boolean> {
+  if (response.status !== 404) return false
+  const body = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as {
+    errcode?: unknown
+  } | null
+  return body?.errcode === 'M_UNKNOWN'
 }
 
 interface Options {

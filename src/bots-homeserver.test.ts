@@ -236,4 +236,22 @@ describe('BotsHomeserver', () => {
     await expect(client.deactivate(BOT)).rejects.toBeInstanceOf(UpstreamError)
     expect(seen.every(call => !call.path.includes('_synapse'))).toBe(true)
   })
+
+  it('lists no device for an account that does not exist (404 M_UNKNOWN)', async () => {
+    const { client } = homeserver(() => ({
+      status: 404,
+      body: { errcode: 'M_UNKNOWN', error: 'Unknown user' }
+    }))
+
+    expect(await client.devices(BOT)).toEqual([])
+  })
+
+  it('deactivates an account that does not exist as done (404 M_UNKNOWN)', async () => {
+    const { client } = homeserver(() => ({
+      status: 404,
+      body: { errcode: 'M_UNKNOWN', error: 'Unknown user' }
+    }))
+
+    await expect(client.deactivate(BOT)).resolves.toBeUndefined()
+  })
 })

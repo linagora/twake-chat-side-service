@@ -25,8 +25,12 @@ export class Sso {
       this.#fetch
     )
     if (response.status === 401) return null
-    const { email } = await readJson('sso', 'userinfo', response)
-    if (typeof email !== 'string' || !email) {
+    const { email, email_verified: verified } = await readJson(
+      'sso',
+      'userinfo',
+      response
+    )
+    if (typeof email !== 'string' || !email || verified === false) {
       throw new Refusal(403, 'M_FORBIDDEN', 'The SSO knows no email for you')
     }
 

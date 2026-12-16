@@ -248,18 +248,6 @@ describe('checkBot', () => {
     })
   })
 
-  it('stays active, to be tried at the next sweep, when a device cannot be deleted', async () => {
-    const hs = homeserver()
-    hs.backupVersion.mockResolvedValue('v2')
-    hs.deleteDevice.mockRejectedValue(new UpstreamError('homeserver', 'down'))
-
-    await expect(
-      checkBot({ bots: store, homeserver: hs }, await watchedBot())
-    ).rejects.toBeInstanceOf(UpstreamError)
-
-    expect((await store.find(HELPER))?.status).toBe('active')
-  })
-
   it('does not suspend on an answer it could not get, and says so', async () => {
     const hs = homeserver()
     hs.masterKey.mockRejectedValue(new UpstreamError('homeserver', 'down'))
@@ -270,6 +258,91 @@ describe('checkBot', () => {
 
     expect(deleted).toEqual([])
     expect((await store.find(HELPER))?.status).toBe('active')
+  })
+  it('suspends and deletes nothing when the owner re-issued the agent token during the pass', async () => {
+    const hs = homeserver()
+    const bot = await watchedBot()
+    const reissued = { ...EXPECTED, masterKey: 'NEWPUB' }
+    hs.devices.mockImplementation(async () => {
+      await store.snapshot(HELPER, reissued)
+      return ['SUPERVISION', 'AGENT', 'EVIL']
+    })
+
+    await checkBot({ bots: store, homeserver: hs }, bot)
+
+    expect(deleted).toEqual([])
+    expect(await store.find(HELPER)).toMatchObject({
+      status: 'active',
+      suspendedReason: null,
+      expected: reissued
+    })
+  })
+
+  it('suspends before it deletes devices, so that a failed deletion leaves the bot suspended', async () => {
+    const hs = homeserver()
+    hs.devices.mockResolvedValue(['SUPERVISION', 'AGENT', 'EVIL'])
+    hs.deleteDevice.mockRejectedValue(new UpstreamError('homeserver', 'down'))
+
+    await expect(
+      checkBot({ bots: store, homeserver: hs }, await watchedBot())
+    ).rejects.toBeInstanceOf(UpstreamError)
+
+    expect(await store.find(HELPER)).toMatchObject({
+      status: 'suspended',
+      suspendedReason: 'unknown_device'
+    })
+  })
+})
+
+describe('watchBots logs', () => {
+  let stop: (() => void) | undefined
+  afterEach(() => {
+    stop?.()
+  })
+
+  it('logs the failure of a check and of the listing under the key err', async () => {
+    const hs = homeserver()
+    await watchedBot(HELPER)
+    hs.devices.mockRejectedValue(new UpstreamError('homeserver', 'down'))
+    const warn = vi.fn<(fields: object, message: string) => void>()
+
+    stop = watchBots({
+      bots: store,
+      homeserver: hs,
+      intervalMs: 60_000,
+      log: { warn }
+    })
+
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalled()
+    })
+    for (const [fields] of warn.mock.calls) {
+      expect(fields).toHaveProperty('err')
+      expect(fields).not.toHaveProperty('failure')
+    }
+  })
+})
+
+describe('watchBots listing failure', () => {
+  it('logs it under the key err', async () => {
+    const warn = vi.fn<(fields: object, message: string) => void>()
+
+    const stop = watchBots({
+      bots: {
+        suspend: store.suspend.bind(store),
+        watched: () => Promise.reject(new Error('db down'))
+      },
+      homeserver: homeserver(),
+      intervalMs: 60_000,
+      log: { warn }
+    })
+
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalled()
+    })
+    stop()
+    expect(warn.mock.calls[0]?.[0]).toHaveProperty('err')
+    expect(warn.mock.calls[0]?.[0]).not.toHaveProperty('failure')
   })
 })
 

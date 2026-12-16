@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { RateLimit } from './assistants.ts'
 import type { Bots } from './bots-store.ts'
+import { checkBot } from './bots-watch.ts'
 import { AGENT, type BotsHomeserver, SUPERVISION } from './bots-homeserver.ts'
 import type { Directory } from './directory.ts'
 import { corsFor, type HttpServer, matrixError, sendFailure } from './http.ts'
@@ -158,23 +159,50 @@ async function createBot(deps: BotsDeps, call: Call): Promise<FastifyReply> {
   }
   try {
     await homeserver.register(userId)
+  } catch (err) {
+    await takeBack(request, userId, () => deps.bots.remove(userId))
+    throw err
+  }
+  try {
     await homeserver.setName(await controlRoom(deps, homeserver), userId, name)
     const supervision = await homeserver.login(userId, SUPERVISION)
     return await reply.code(201).send({ userId, supervision })
   } catch (err) {
-    // A bot left behind stays listed, for its owner to delete
-    await homeserver.deactivate(userId).then(
-      () => deps.bots.remove(userId),
-      (failure: unknown) => {
-        request.log.warn({ userId, failure }, 'bot not taken back')
-      }
-    )
+    await takeBack(request, userId, async () => {
+      await homeserver.deactivate(userId)
+      await deps.bots.remove(userId)
+    })
     throw err
   }
 }
 
+/** A bot left behind stays listed, for its owner to delete; the caller gets the first error, this one is only logged. */
+async function takeBack(
+  request: FastifyRequest,
+  userId: string,
+  undo: () => Promise<void>
+): Promise<void> {
+  try {
+    await undo()
+  } catch (err) {
+    request.log.warn({ userId, err }, 'bot not taken back')
+  }
+}
+
 async function giveAgent(deps: BotsDeps, call: Call): Promise<FastifyReply> {
-  const { userId } = await ownBot(deps, call)
+  const bot = await ownBot(deps, call)
+  const { userId } = bot
+  const drift = await checkBot(
+    { bots: deps.bots, homeserver: call.homeserver },
+    bot
+  )
+  if (drift) {
+    throw refuse(
+      409,
+      'APP.TWAKE.BOT_SUSPENDED',
+      `The bot is suspended: ${drift}`
+    )
+  }
   const { identityReady } = parse(agentBody, call.request.body)
   if (!identityReady) {
     throw refuse(

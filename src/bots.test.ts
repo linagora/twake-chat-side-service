@@ -11,7 +11,7 @@ import {
 } from 'vitest'
 import { RateLimit } from './assistants.ts'
 import { type BotsDeps, registerBots } from './bots.ts'
-import { Bots } from './bots-store.ts'
+import { Bots, type Expected } from './bots-store.ts'
 import type { BotsHomeserver } from './bots-homeserver.ts'
 import { createServer } from './http.ts'
 import { createTestDb, type TestDb } from './testing.ts'
@@ -429,6 +429,103 @@ describe('POST /bots', () => {
   })
 })
 
+describe('POST /bots, rollback', () => {
+  it('removes the row when the homeserver refuses the account, though the deactivation of an account never made fails, and answers the original error', async () => {
+    deps.homeserver.register.mockRejectedValueOnce(
+      new UpstreamError('homeserver', 'register down')
+    )
+    deps.homeserver.deactivate.mockRejectedValue(
+      new UpstreamError('homeserver', 'no such user')
+    )
+    const remove = vi.spyOn(store, 'remove')
+
+    const response = await create('helper')
+
+    expect(response.statusCode).toBe(502)
+    expect(remove).toHaveBeenCalledWith(ALICE_BOT('helper'))
+    expect((await ask('GET', '/bots')).json()).toEqual([])
+  })
+
+  it('deactivates, then removes the row, when a later step fails', async () => {
+    for (const step of ['setName', 'login'] as const) {
+      deps = fakes()
+      deps.homeserver[step].mockRejectedValueOnce(
+        new UpstreamError('homeserver', `${step} down`)
+      )
+      const remove = vi.spyOn(store, 'remove')
+      remove.mockClear()
+
+      const response = await create('helper')
+
+      expect([step, response.statusCode]).toEqual([step, 502])
+      expect(deps.homeserver.deactivate).toHaveBeenCalledWith(
+        ALICE_BOT('helper')
+      )
+      expect(remove).toHaveBeenCalledWith(ALICE_BOT('helper'))
+      expect(
+        deps.homeserver.deactivate.mock.invocationCallOrder[0]
+      ).toBeLessThan(remove.mock.invocationCallOrder[0] ?? 0)
+      expect((await ask('GET', '/bots')).json()).toEqual([])
+      remove.mockRestore()
+    }
+  })
+
+  it('answers the original upstream error when the removal of the row fails too', async () => {
+    deps.homeserver.setName.mockRejectedValueOnce(
+      new UpstreamError('homeserver', 'setName down')
+    )
+    const remove = vi
+      .spyOn(store, 'remove')
+      .mockRejectedValueOnce(new Error('db down'))
+
+    const response = await create('helper')
+
+    expect([response.statusCode, errcode(response)]).toEqual([502, 'M_UNKNOWN'])
+    remove.mockRestore()
+  })
+
+  it('logs a failed rollback under the key err', async () => {
+    const lines: string[] = []
+    const server = createServer({
+      logger: pino(
+        { level: 'warn' },
+        { write: chunk => void lines.push(chunk) }
+      ),
+      isReady: () => Promise.resolve(true)
+    })
+    registerBots(server, deps)
+    deps.homeserver.register.mockRejectedValueOnce(
+      new UpstreamError('homeserver', 'register down')
+    )
+    vi.spyOn(store, 'remove').mockRejectedValueOnce(new Error('db down'))
+
+    await server.inject({
+      method: 'POST',
+      url: '/bots',
+      headers: HEADERS,
+      payload: { slug: 'helper', name: 'Helper' }
+    })
+
+    const logged = lines
+      .map(line => JSON.parse(line) as Record<string, unknown>)
+      .find(entry => entry.msg === 'bot not taken back')
+    expect(logged).toHaveProperty('err')
+    expect(logged).not.toHaveProperty('failure')
+  })
+})
+
+describe('DELETE /bots/:userId, account already gone', () => {
+  it('drops the row and answers 204 when the homeserver knows no such account', async () => {
+    await create('helper')
+    deps.homeserver.devices.mockResolvedValue([])
+
+    const response = await ask('DELETE', path(ALICE_BOT('helper')))
+
+    expect(response.statusCode).toBe(204)
+    expect((await ask('GET', '/bots')).json()).toEqual([])
+  })
+})
+
 describe('PUT /bots/:userId/name', () => {
   it('sends the new naming state and lists the new name', async () => {
     await create('helper', 'Helper')
@@ -534,6 +631,67 @@ describe('DELETE /bots/:userId/agent', () => {
     expect([response.statusCode, response.body]).toEqual([204, ''])
     expect(log).toEqual([`deleteDevice ${ALICE_BOT('helper')} AGENT`])
     expect((await ask('GET', '/bots')).json()).toHaveLength(1)
+  })
+})
+
+describe('POST /bots/:userId/agent, a bot that drifted', () => {
+  const issue = () =>
+    ask('POST', path(ALICE_BOT('helper'), '/agent'), { identityReady: true })
+
+  beforeEach(async () => {
+    await create('helper')
+    expect((await issue()).statusCode).toBe(201)
+    log.length = 0
+  })
+
+  it.each([
+    ['masterKey', 'identity_changed'],
+    ['backupVersion', 'backup_changed'],
+    ['devices', 'unknown_device']
+  ] as const)(
+    'suspends it and refuses 409 APP.TWAKE.BOT_SUSPENDED, with no token, when %s changed',
+    async (what, reason) => {
+      if (what === 'masterKey') {
+        deps.homeserver.masterKey.mockResolvedValue('OTHER')
+      }
+      if (what === 'backupVersion') {
+        deps.homeserver.backupVersion.mockResolvedValue('v2')
+      }
+      if (what === 'devices') {
+        deps.homeserver.devices.mockResolvedValue([
+          'SUPERVISION',
+          'AGENT',
+          'EVIL'
+        ])
+      }
+
+      const response = await issue()
+
+      expect([response.statusCode, errcode(response)]).toEqual([
+        409,
+        'APP.TWAKE.BOT_SUSPENDED'
+      ])
+      expect(response.body).toContain(reason)
+      expect(response.body).not.toContain('syt_')
+      expect(log.some(line => line.startsWith('login'))).toBe(false)
+      expect(await store.find(ALICE_BOT('helper'))).toMatchObject({
+        status: 'suspended',
+        suspendedReason: reason
+      })
+    }
+  )
+
+  it('lets a suspended bot have a new token, as before', async () => {
+    deps.homeserver.masterKey.mockResolvedValue('OTHER')
+    expect((await issue()).statusCode).toBe(409)
+
+    const response = await issue()
+
+    expect(response.statusCode).toBe(201)
+    expect(await store.find(ALICE_BOT('helper'))).toMatchObject({
+      status: 'active',
+      expected: { masterKey: 'OTHER' }
+    })
   })
 })
 
@@ -718,7 +876,11 @@ describe('the state of the bot an agent token records', () => {
   it('shows a suspended bot with its status and reason, an active one as before', async () => {
     await create('other', 'Other')
     await issue()
-    await store.suspend(ALICE_BOT('helper'), 'unknown_device')
+    await store.suspend(
+      ALICE_BOT('helper'),
+      'unknown_device',
+      (await store.find(ALICE_BOT('helper')))?.expected as Expected
+    )
 
     expect((await ask('GET', '/bots')).json()).toEqual([
       {
@@ -733,7 +895,11 @@ describe('the state of the bot an agent token records', () => {
 
   it('makes a suspended bot active again with a new agent token and a fresh snapshot', async () => {
     await issue()
-    await store.suspend(ALICE_BOT('helper'), 'identity_changed')
+    await store.suspend(
+      ALICE_BOT('helper'),
+      'identity_changed',
+      (await store.find(ALICE_BOT('helper')))?.expected as Expected
+    )
     deps.homeserver.backupVersion.mockResolvedValue('v2')
     deps.homeserver.masterKey.mockResolvedValue('NEWPUB')
 
@@ -751,7 +917,11 @@ describe('the state of the bot an agent token records', () => {
 
   it('keeps a suspended bot suspended when the new token is refused', async () => {
     await issue()
-    await store.suspend(ALICE_BOT('helper'), 'backup_changed')
+    await store.suspend(
+      ALICE_BOT('helper'),
+      'backup_changed',
+      (await store.find(ALICE_BOT('helper')))?.expected as Expected
+    )
     deps.homeserver.backupVersion.mockResolvedValue(null)
 
     expect((await issue()).statusCode).toBe(409)

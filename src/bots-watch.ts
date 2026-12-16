@@ -1,5 +1,10 @@
 import { SUPERVISION, type BotsHomeserver } from './bots-homeserver.ts'
-import type { Bots, SuspendedReason, WatchedBot } from './bots-store.ts'
+import type {
+  Bots,
+  Expected,
+  SuspendedReason,
+  WatchedBot
+} from './bots-store.ts'
 
 export interface WatchDeps {
   bots: Pick<Bots, 'suspend' | 'watched'>
@@ -8,6 +13,22 @@ export interface WatchDeps {
     'devices' | 'deleteDevice' | 'backupVersion' | 'masterKey'
   >
   log?: { warn: (fields: object, message: string) => void }
+}
+
+function driftOf(
+  expected: Expected,
+  seen: {
+    devices: string[]
+    backupVersion: string | null
+    masterKey: string | null
+  }
+): SuspendedReason | null {
+  if (seen.masterKey !== expected.masterKey) return 'identity_changed'
+  if (seen.backupVersion !== expected.backupVersion) return 'backup_changed'
+  const unknown = seen.devices.some(
+    id => id !== SUPERVISION && id !== expected.agentDeviceId
+  )
+  return unknown ? 'unknown_device' : null
 }
 
 /**
@@ -26,22 +47,12 @@ export async function checkBot(
     homeserver.backupVersion(bot.userId),
     homeserver.masterKey(bot.userId)
   ])
-  const unknown = devices.filter(
-    id => id !== SUPERVISION && id !== expected.agentDeviceId
-  )
-  const reason: SuspendedReason | null =
-    masterKey !== expected.masterKey
-      ? 'identity_changed'
-      : backupVersion !== expected.backupVersion
-        ? 'backup_changed'
-        : unknown.length > 0
-          ? 'unknown_device'
-          : null
+  const reason = driftOf(expected, { devices, backupVersion, masterKey })
   if (!reason) return null
+  if (!(await bots.suspend(bot.userId, reason, expected))) return null
   for (const id of devices.filter(id => id !== SUPERVISION)) {
     await homeserver.deleteDevice(bot.userId, id)
   }
-  await bots.suspend(bot.userId, reason)
   return reason
 }
 
@@ -55,12 +66,12 @@ export function watchBots(
     try {
       for (const bot of await deps.bots.watched()) {
         if (stopped) return
-        await checkBot(deps, bot).catch((failure: unknown) => {
-          deps.log?.warn({ userId: bot.userId, failure }, 'bot not checked')
+        await checkBot(deps, bot).catch((err: unknown) => {
+          deps.log?.warn({ userId: bot.userId, err }, 'bot not checked')
         })
       }
-    } catch (failure) {
-      deps.log?.warn({ failure }, 'bots not listed')
+    } catch (err) {
+      deps.log?.warn({ err }, 'bots not listed')
     } finally {
       if (!stopped) timer = setTimeout(() => void pass(), deps.intervalMs)
     }

@@ -57,6 +57,25 @@ describe('Sso', () => {
     await expect(client.emailOf('t')).rejects.toBeInstanceOf(Refusal)
   })
 
+  it('refuses a userinfo whose email is not verified, as one with no email', async () => {
+    const { sso: client } = sso(() =>
+      json(200, { email: 'alice@example.org', email_verified: false })
+    )
+
+    await expect(client.emailOf('t')).rejects.toBeInstanceOf(Refusal)
+    await expect(client.emailOf('t')).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('accepts a verified email, and one whose verification the SSO does not state', async () => {
+    const verified = sso(() =>
+      json(200, { email: 'Alice@example.org', email_verified: true })
+    )
+    const silent = sso(() => json(200, { email: 'alice@example.org' }))
+
+    expect(await verified.sso.emailOf('t')).toBe('alice@example.org')
+    expect(await silent.sso.emailOf('t')).toBe('alice@example.org')
+  })
+
   it('fails as an upstream when the SSO is down or has no discovery', async () => {
     const down = new Sso(
       ISSUER,
