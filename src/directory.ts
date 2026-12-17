@@ -67,33 +67,31 @@ export class Directory {
     this.#settings = settings
   }
 
+  #filter(localpart: string): EqualityFilter | SubstringFilter {
+    const { uidAttribute } = this.#settings
+
+    return uidAttribute === 'mail'
+      ? new SubstringFilter({ attribute: 'mail', initial: `${localpart}@` })
+      : new EqualityFilter({ attribute: uidAttribute, value: localpart })
+  }
+
   async entry(localpart: string): Promise<DirectoryEntry> {
-    const { uidAttribute, orgAttribute } = this.#settings
+    const { orgAttribute } = this.#settings
     const found = await this.#search(
-      uidAttribute === 'mail'
-        ? new SubstringFilter({ attribute: 'mail', initial: `${localpart}@` })
-        : new EqualityFilter({ attribute: uidAttribute, value: localpart }),
+      this.#filter(localpart),
       orgAttribute ? [orgAttribute] : []
     )
 
     return readEntry(found.length === 1 ? found[0] : undefined, orgAttribute)
   }
 
-  /** The Matrix localpart of the one entry that holds the email, null when none or several do. */
-  async localpartOfEmail(email: string): Promise<string | null> {
-    const { uidAttribute } = this.#settings
-    const found = await this.#search(
-      new EqualityFilter({ attribute: 'mail', value: email }),
-      [uidAttribute]
-    )
-    if (found.length !== 1) return null
-    if (uidAttribute === 'mail') return email.split('@')[0] ?? null
-
-    const uid = Object.entries(found[0] ?? {}).find(
-      ([name]) => name.toLowerCase() === uidAttribute.toLowerCase()
-    )
-
-    return single(uid?.[1])
+  /**
+   * Whether exactly one entry has that localpart. The owner of a bot is the
+   * localpart Synapse maps from the `preferred_username` of the SSO, which
+   * need not be, or match, any email of the entry.
+   */
+  async knows(localpart: string): Promise<boolean> {
+    return (await this.#search(this.#filter(localpart), [])).length === 1
   }
 
   async #search(

@@ -130,44 +130,51 @@ describe('Directory', () => {
     })
   })
 
-  describe('the localpart of an email', () => {
-    it('is the email local part when the localpart is the email local part', async () => {
-      ldap.entries = [{ uid: 'edaniel', mail: 'elodie.daniel@any.org' }]
+  describe('knowing a localpart', () => {
+    it('knows the one entry whose uid is the localpart', async () => {
+      ldap.entries = [{ uid: 'cguyon', mail: 'clement.guyon@example.org' }]
 
-      expect(await byMail.localpartOfEmail('elodie.daniel@any.org')).toBe(
-        'elodie.daniel'
-      )
+      expect(await byUid.knows('cguyon')).toBe(true)
     })
 
-    it('is the uid of the one entry with that email when the localpart is the uid', async () => {
-      ldap.entries = [{ uid: 'edaniel', mail: 'elodie.daniel@any.org' }]
+    it('does not know a localpart that is only the local part of an email, by uid', async () => {
+      ldap.entries = [{ uid: 'bob', mail: 'alice@example.org' }]
 
-      expect(await byUid.localpartOfEmail('elodie.daniel@any.org')).toBe(
-        'edaniel'
-      )
+      expect(await byUid.knows('alice')).toBe(false)
     })
 
-    it('is null when no entry holds the email', async () => {
-      ldap.entries = [{ uid: 'bob', mail: 'bob@any.org' }]
+    it('knows nobody when no entry matches, or several do', async () => {
+      expect(await byUid.knows('carol')).toBe(false)
 
-      expect(await byUid.localpartOfEmail('alice@any.org')).toBeNull()
-      expect(await byMail.localpartOfEmail('alice@any.org')).toBeNull()
-    })
-
-    it('is null when several entries hold the email', async () => {
       ldap.entries = [
-        { uid: 'a1', mail: 'sam@any.org' },
-        { uid: 'a2', mail: 'sam@any.org' }
+        { uid: 'dave', mail: 'dave1@example.org' },
+        { uid: 'dave', mail: 'dave2@example.org' }
+      ]
+      expect(await byUid.knows('dave')).toBe(false)
+    })
+
+    it('knows the one entry whose email local part is the localpart, when the localpart is the email local part', async () => {
+      ldap.entries = [{ uid: 'edaniel', mail: 'elodie.daniel@any.org' }]
+
+      expect(await byMail.knows('elodie.daniel')).toBe(true)
+      expect(await byMail.knows('edaniel')).toBe(false)
+      expect(await byMail.knows('elodie')).toBe(false)
+    })
+
+    it('knows nobody when two domains share the local part', async () => {
+      ldap.entries = [
+        { uid: 'a1', mail: 'sam@one.org' },
+        { uid: 'a2', mail: 'sam@two.org' }
       ]
 
-      expect(await byUid.localpartOfEmail('sam@any.org')).toBeNull()
-      expect(await byMail.localpartOfEmail('sam@any.org')).toBeNull()
+      expect(await byMail.knows('sam')).toBe(false)
     })
 
     it('searches once', async () => {
-      await byUid.localpartOfEmail('x@any.org')
+      await byUid.knows('x')
+      await byMail.knows('x')
 
-      expect(ldap.searches).toHaveLength(1)
+      expect(ldap.searches).toHaveLength(2)
     })
   })
 })

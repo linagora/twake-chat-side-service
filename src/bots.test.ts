@@ -42,16 +42,13 @@ let store: Bots
 let log: string[]
 
 function fakes() {
-  const emails: Record<string, string | null> = {
-    'sso-alice': 'alice@example.org',
-    'sso-bob': 'bob@example.org',
-    'sso-nobody': 'ghost@example.org'
+  const usernames: Record<string, string | null> = {
+    'sso-alice': 'alice',
+    'sso-bob': 'bob',
+    'sso-nobody': 'ghost',
+    'sso-dev': 'cguyon'
   }
-  const localparts: Record<string, string | null> = {
-    'alice@example.org': 'alice',
-    'bob@example.org': 'bob',
-    'ghost@example.org': null
-  }
+  const known = new Set(['alice', 'bob', 'cguyon'])
   const homeserver = {
     register: vi.fn<Homeserver['register']>(userId => {
       log.push(`register ${userId}`)
@@ -90,13 +87,13 @@ function fakes() {
   return {
     serverName: SERVER,
     sso: {
-      emailOf: vi.fn<(token: string) => Promise<string | null>>(token =>
-        Promise.resolve(emails[token] ?? null)
+      usernameOf: vi.fn<(token: string) => Promise<string | null>>(token =>
+        Promise.resolve(usernames[token] ?? null)
       )
     },
     directory: {
-      localpartOfEmail: vi.fn<(email: string) => Promise<string | null>>(
-        email => Promise.resolve(localparts[email] ?? null)
+      knows: vi.fn<(localpart: string) => Promise<boolean>>(localpart =>
+        Promise.resolve(known.has(localpart))
       )
     },
     bots: store,
@@ -182,7 +179,7 @@ describe('when the deployment serves no bots', () => {
 
       expect([url, response.statusCode]).toEqual([url, 404])
     }
-    expect(deps.sso.emailOf).not.toHaveBeenCalled()
+    expect(deps.sso.usernameOf).not.toHaveBeenCalled()
   })
 })
 
@@ -196,14 +193,14 @@ describe('before the caller is known', () => {
 
     expect((await hit('198.51.100.1')).statusCode).toBe(200)
     expect((await hit('198.51.100.1', {})).statusCode).toBe(401)
-    deps.sso.emailOf.mockClear()
-    deps.directory.localpartOfEmail.mockClear()
+    deps.sso.usernameOf.mockClear()
+    deps.directory.knows.mockClear()
     const limited = await hit('198.51.100.1')
 
     expect(limited.statusCode).toBe(429)
     expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0)
-    expect(deps.sso.emailOf).not.toHaveBeenCalled()
-    expect(deps.directory.localpartOfEmail).not.toHaveBeenCalled()
+    expect(deps.sso.usernameOf).not.toHaveBeenCalled()
+    expect(deps.directory.knows).not.toHaveBeenCalled()
     expect((await hit('198.51.100.2')).statusCode).toBe(200)
   })
 
@@ -218,12 +215,12 @@ describe('before the caller is known', () => {
       vi.setSystemTime(Date.now() + 59_000)
       expect((await get()).statusCode).toBe(200)
 
-      expect(deps.sso.emailOf).toHaveBeenCalledTimes(1)
-      expect(deps.directory.localpartOfEmail).toHaveBeenCalledTimes(1)
+      expect(deps.sso.usernameOf).toHaveBeenCalledTimes(1)
+      expect(deps.directory.knows).toHaveBeenCalledTimes(1)
 
       vi.setSystemTime(Date.now() + 2_000)
       expect((await get()).statusCode).toBe(200)
-      expect(deps.sso.emailOf).toHaveBeenCalledTimes(2)
+      expect(deps.sso.usernameOf).toHaveBeenCalledTimes(2)
     } finally {
       vi.useRealTimers()
     }
@@ -237,7 +234,7 @@ describe('before the caller is known', () => {
     expect((await get()).statusCode).toBe(401)
     expect((await get()).statusCode).toBe(401)
 
-    expect(deps.sso.emailOf).toHaveBeenCalledTimes(2)
+    expect(deps.sso.usernameOf).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -275,7 +272,7 @@ describe('who calls', () => {
       401,
       'M_UNKNOWN_TOKEN'
     ])
-    expect(deps.directory.localpartOfEmail).not.toHaveBeenCalled()
+    expect(deps.directory.knows).not.toHaveBeenCalled()
   })
 
   it('refuses someone the directory does not know, or knows twice', async () => {
@@ -285,21 +282,37 @@ describe('who calls', () => {
       403,
       'M_FORBIDDEN'
     ])
+    expect(response.json<{ error: string }>().error).toBe(
+      'The directory knows no such user'
+    )
   })
 
-  it('asks the directory for the email the SSO gives', async () => {
+  it('asks the directory for the username the SSO gives', async () => {
     await ask('GET', '/bots')
 
-    expect(deps.directory.localpartOfEmail).toHaveBeenCalledWith(
-      'alice@example.org'
+    expect(deps.directory.knows).toHaveBeenCalledWith('alice')
+  })
+
+  it('finds the owner by the SSO username, whatever email the SSO or the directory holds for them', async () => {
+    const response = await ask(
+      'POST',
+      '/bots',
+      { slug: 'dev', name: 'Dev' },
+      as('sso-dev')
+    )
+
+    expect(response.statusCode).toBeLessThan(300)
+    expect(deps.directory.knows).toHaveBeenCalledWith('cguyon')
+    expect(JSON.stringify(response.json())).toContain(
+      `@bot.cguyon.dev:${SERVER}`
     )
   })
 
   it('answers 502 when the SSO or the directory fails', async () => {
-    deps.sso.emailOf.mockRejectedValueOnce(new UpstreamError('sso', 'down'))
+    deps.sso.usernameOf.mockRejectedValueOnce(new UpstreamError('sso', 'down'))
     expect((await ask('GET', '/bots')).statusCode).toBe(502)
 
-    deps.directory.localpartOfEmail.mockRejectedValueOnce(
+    deps.directory.knows.mockRejectedValueOnce(
       new UpstreamError('directory', 'down')
     )
     expect((await ask('GET', '/bots')).statusCode).toBe(502)
