@@ -17,6 +17,11 @@ the recorded AGENT (`unknown_device`) suspends the bot, deleting its AGENT and
 unknown devices. `GET /bots` then lists it with `status: "suspended"` and
 `suspendedReason`; a new AGENT token, once it is ready again, reactivates it.
 
+An owner can limit a bot to some rooms. The Synapse module sends the rooms of
+each bot (`POST /_twake/bots/scope-changed`, with the `hs_token`); the service
+stores them and makes the bot leave every room it is in outside them, as the
+bot through its application service. The same pass re-applies the stored limits.
+
 ## Development
 
 Needs Node 24 and a Postgres for the tests (`TEST_DATABASE_URL`, by default

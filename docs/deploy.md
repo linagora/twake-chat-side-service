@@ -67,6 +67,9 @@ override must keep the `--import`, or Sentry gets nothing.
 - `POST /_twake/bots/owner-deactivated`: sent by the Synapse module of the bots
   alone, with the `hs_token` of the registration of the bots. The ingress must
   not route `/_twake/` to the outside.
+- `POST /_twake/bots/scope-changed`: sent by the same module, same token, with
+  the rooms an owner limits each bot to; the bots leave the others (see
+  [Bots](#bots)).
 - `GET /b/<ref>`, `GET /b/<ref>/media/<server>/<id>`, `GET /sitemap.xml`,
   `GET /robots.txt`: the public pages, for visitors and crawlers without any
   credential (see [Public pages](#public-pages)). They have no rate limit of
@@ -494,6 +497,11 @@ The same pass asks the Synapse module (`POST /_twake/bots/deactivated-owners`,
 with the `hs_token`) which owners of bots are deactivated, and deletes every bot
 of each: the hook `owner-deactivated` is only the fast path, this sweep catches
 the owners it missed. A failure is logged and the next pass tries again.
+
+The pass also applies the stored room limits again: each limited bot leaves the
+rooms it is in outside its list (`GET /joined_rooms` and `POST
+/rooms/<id>/leave` as the bot, with the `as_token`), so a leave that failed or a
+room joined since is caught.
 
 Nothing is watched without the `BOTS_*` variables.
 

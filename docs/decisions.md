@@ -17,3 +17,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Clément Guyon, Claude Code session, 2026-12-17.
 - Why: on dev the email of the Chat SSO token (cguyon@space.twake-dev...) is not the LDAP mail, so every owner got 403; Synapse maps the localpart from `preferred_username`, so the service must too.
 - Scope: the bot routes of the side service (`/bots`), its directory and its deployment (`LDAP_UID_ATTRIBUTE`, the `profile` scope of the Chat client).
+
+## 2026-12-17, [Architecture] A bot leaves the rooms outside its owner's scope, by its application service
+
+- Decision: the Synapse module posts the scope of each bot of an owner (`{ "<bot>": { rooms: [ids] } }`, from the owner's account data) to `POST /_twake/bots/scope-changed` with the `hs_token`; the side service stores it, and makes the bot leave each room of `joined_rooms` outside it, as the bot through its application service. The 60 s pass applies the stored scopes again.
+- Decided by: Clément Guyon, Claude Code session, 2026-12-17.
+- Why: Synapse has no private API to evict a member from the module, while the application service may act as its bot with the Matrix API alone; D956 of twake-space-chat.
+- Scope: the side service (bots store, hook, pass) and the Synapse module of the bots; no new variable.
