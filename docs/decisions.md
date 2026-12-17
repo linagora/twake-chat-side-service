@@ -10,3 +10,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Clément Guyon, Claude Code session, 2026-12-10.
 - Why: today only the person who recorded gets the result, by e-mail or in their Drive; the members should find it where they talked.
 - Scope: the side service and Meet (`TWAKE_CHAT_SIDE_SERVICE_URL`); Twake Chat shows the notice like any message of the thread.
+
+## 2026-12-17, [Architecture] A bot owner is the SSO username, not the email
+
+- Decision: the owner of a bot is the `preferred_username` of the Chat SSO token, confirmed by one directory entry with that uid; the bots refuse `LDAP_UID_ATTRIBUTE=mail`.
+- Decided by: Clément Guyon, Claude Code session, 2026-12-17.
+- Why: on dev the email of the Chat SSO token (cguyon@space.twake-dev...) is not the LDAP mail, so every owner got 403; Synapse maps the localpart from `preferred_username`, so the service must too.
+- Scope: the bot routes of the side service (`/bots`), its directory and its deployment (`LDAP_UID_ATTRIBUTE`, the `profile` scope of the Chat client).

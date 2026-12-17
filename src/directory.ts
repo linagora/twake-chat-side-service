@@ -1,4 +1,9 @@
-import { Client, EqualityFilter, SubstringFilter } from 'ldapts'
+import {
+  Client,
+  EqualityFilter,
+  SizeLimitExceededError,
+  SubstringFilter
+} from 'ldapts'
 
 import { UPSTREAM_TIMEOUT_MS, UpstreamError } from './upstream.ts'
 
@@ -77,10 +82,13 @@ export class Directory {
 
   async entry(localpart: string): Promise<DirectoryEntry> {
     const { orgAttribute } = this.#settings
-    const found = await this.#search(
-      this.#filter(localpart),
-      orgAttribute ? [orgAttribute] : []
-    )
+    const found = await this.#search(this.#filter(localpart), [
+      'mail',
+      'twakeWorkspaceUrl',
+      'workspaceUrl',
+      'entryUUID',
+      ...(orgAttribute ? [orgAttribute] : [])
+    ])
 
     return readEntry(found.length === 1 ? found[0] : undefined, orgAttribute)
   }
@@ -91,12 +99,16 @@ export class Directory {
    * need not be, or match, any email of the entry.
    */
   async knows(localpart: string): Promise<boolean> {
-    return (await this.#search(this.#filter(localpart), [])).length === 1
+    // '1.1' asks for no attribute (RFC 4511); two entries are enough to refuse
+    return (
+      (await this.#search(this.#filter(localpart), ['1.1'], 2)).length === 1
+    )
   }
 
   async #search(
     filter: EqualityFilter | SubstringFilter,
-    extra: string[]
+    attributes: string[],
+    sizeLimit = 0
   ): Promise<Record<string, unknown>[]> {
     const { url, base, bindDn, bindPassword } = this.#settings
     const client = new Client({
@@ -111,17 +123,14 @@ export class Directory {
       const { searchEntries } = await client.search(base, {
         scope: 'sub',
         filter,
-        attributes: [
-          'mail',
-          'twakeWorkspaceUrl',
-          'workspaceUrl',
-          'entryUUID',
-          ...extra
-        ]
+        attributes,
+        sizeLimit
       })
 
       return searchEntries
     } catch (err) {
+      // More entries than the limit asked: not one entry
+      if (err instanceof SizeLimitExceededError) return []
       throw new UpstreamError(
         'directory',
         err instanceof Error ? err.message : String(err)
