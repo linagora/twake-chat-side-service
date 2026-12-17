@@ -2,7 +2,12 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { RateLimit } from './assistants.ts'
 import type { Bots } from './bots-store.ts'
-import { checkBot, deleteBot, deleteOwnerBots } from './bots-watch.ts'
+import {
+  checkBot,
+  deleteBot,
+  deleteOwnerBots,
+  enforceScope
+} from './bots-watch.ts'
 import {
   AGENT,
   type BotsHomeserver,
@@ -33,6 +38,8 @@ export interface BotsDeps {
     | 'setName'
     | 'backupVersion'
     | 'masterKey'
+    | 'joinedRooms'
+    | 'leave'
   > | null
   /** The `hs_token` of the registration of the bots, which Synapse calls the hook with. */
   hsToken: string | null
@@ -63,6 +70,14 @@ const createBody = z.object({
 const nameBody = z.object({ name: nameField })
 const agentBody = z.object({ identityReady: z.boolean().optional() })
 const hookBody = z.object({ owner: z.string().regex(/^@[^:]+:.+$/) })
+const MAX_ROOMS = 5000
+const MAX_BOTS = 200
+const scopeBody = z.object({
+  owner: hookBody.shape.owner,
+  scopes: z
+    .record(z.string(), z.object({ rooms: z.array(z.string()).max(MAX_ROOMS) }))
+    .refine(scopes => Object.keys(scopes).length <= MAX_BOTS)
+})
 
 const refuse = (status: number, errcode: string, message: string) =>
   new Refusal(status, errcode, message)
@@ -342,6 +357,58 @@ function registerOwnerDeactivated(app: HttpServer, deps: BotsDeps): void {
   })
 }
 
+/** Stores what the owner limited each bot to, then makes each limited bot leave the rest; fails after all were tried. */
+async function applyScopes(
+  deps: BotsDeps,
+  homeserver: Homeserver,
+  request: FastifyRequest,
+  owner: string,
+  scopes: Record<string, { rooms: string[] }>
+): Promise<void> {
+  const failures: unknown[] = []
+  for (const { userId } of await deps.bots.list(owner)) {
+    const rooms = scopes[userId]?.rooms ?? null
+    await deps.bots.setScope(userId, rooms)
+    if (!rooms) continue
+    try {
+      failures.push(...(await enforceScope(homeserver, userId, rooms)))
+    } catch (err) {
+      failures.push(err)
+    }
+  }
+  for (const err of failures) {
+    request.log.warn({ owner, err }, 'bot not left a room')
+  }
+  if (failures.length > 0) throw failures[0]
+}
+
+/** Synapse sends the rooms the owner limits each bot to: they are kept, and the bots leave the others. Only the `hs_token` opens it. */
+function registerScopeChanged(app: HttpServer, deps: BotsDeps): void {
+  app.post('/_twake/bots/scope-changed', async (request, reply) => {
+    const { homeserver, hsToken } = deps
+    if (!homeserver || !hsToken) return notServed(reply)
+    const token = /^Bearer (\S+)$/.exec(
+      request.headers.authorization ?? ''
+    )?.[1]
+    try {
+      if (!token || !isSameToken(token, hsToken)) {
+        throw refuse(403, 'M_FORBIDDEN', 'Only the homeserver may call this')
+      }
+      const { owner, scopes } = parse(scopeBody, request.body)
+      if (!owner.endsWith(`:${deps.serverName}`)) {
+        throw refuse(400, 'M_INVALID_PARAM', 'Invalid owner')
+      }
+      await applyScopes(deps, homeserver, request, owner, scopes)
+      return await reply.code(204).send()
+    } catch (err) {
+      return sendFailure(reply, err, {
+        refused: 'bot hook refused',
+        fields: { route: 'scope-changed' }
+      })
+    }
+  })
+}
+
 /**
  * The bot accounts of the people of this server: `GET`/`POST /bots`, `PUT .../name`,
  * `POST`/`DELETE .../agent` and `DELETE /bots/:userId`, for the owner the Twake SSO
@@ -360,4 +427,5 @@ export function registerBots(app: HttpServer, deps: BotsDeps): void {
   }
   registerOwnerRoutes(app, deps, new Map())
   registerOwnerDeactivated(app, deps)
+  registerScopeChanged(app, deps)
 }
