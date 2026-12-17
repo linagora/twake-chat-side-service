@@ -80,6 +80,17 @@ const configSchema = z
     path: ['AMQP_URL'],
     message: 'required with HS_TOKEN'
   })
+  // With mail, a username equal to another person's email local part would own that person's bots
+  .refine(
+    env =>
+      !GROUPS[2].every(key => env[key] !== undefined) ||
+      env.LDAP_UID_ATTRIBUTE.toLowerCase() !== 'mail',
+    {
+      path: ['LDAP_UID_ATTRIBUTE'],
+      message:
+        'bots need the attribute that holds the Matrix localpart, not mail'
+    }
+  )
   .superRefine((env, ctx) => {
     for (const group of GROUPS) {
       const missing = group.filter(key => env[key] === undefined)

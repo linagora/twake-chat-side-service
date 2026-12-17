@@ -158,6 +158,29 @@ describe('loadConfig', () => {
     }
   })
 
+  it('refuses the bots where the directory matches by e-mail, whatever the case', () => {
+    const bots = {
+      BOTS_AS_TOKEN: 'bots-as',
+      BOTS_HS_TOKEN: 'bots-hs',
+      SSO_ISSUER_URL: 'https://sso.example.org',
+      SSO_CLIENT_ID: 'side-service',
+      SSO_CLIENT_SECRET: 'side-secret',
+      SSO_BOT_CLIENT_IDS: 'chat'
+    }
+
+    expect(
+      loadConfig({ ...REQUIRED, ...bots, LDAP_UID_ATTRIBUTE: 'uid' })
+    ).toMatchObject(bots)
+    expect(
+      loadConfig({ ...REQUIRED, LDAP_UID_ATTRIBUTE: 'mail' })
+    ).toMatchObject({ LDAP_UID_ATTRIBUTE: 'mail' })
+    for (const mail of ['mail', 'Mail', 'MAIL']) {
+      expect(() =>
+        loadConfig({ ...REQUIRED, ...bots, LDAP_UID_ATTRIBUTE: mail })
+      ).toThrow(/LDAP_UID_ATTRIBUTE: .*Matrix localpart/)
+    }
+  })
+
   it('trusts no proxy unless told how many hops there are, an integer', () => {
     expect(loadConfig(REQUIRED)).toMatchObject({ TRUST_PROXY_HOPS: 0 })
     expect(loadConfig({ ...REQUIRED, TRUST_PROXY_HOPS: '2' })).toMatchObject({

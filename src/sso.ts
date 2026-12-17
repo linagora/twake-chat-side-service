@@ -2,6 +2,7 @@ import { Refusal } from './openid.ts'
 import { call, readJson, UpstreamError } from './upstream.ts'
 
 const DISCOVERY_PATH = '/.well-known/openid-configuration'
+const LOCALPART = /^[a-z0-9._=\-/+]+$/
 
 export interface SsoSettings {
   /** The OIDC client of this service, which the SSO lets introspect. */
@@ -28,8 +29,12 @@ export class Sso {
     this.#settings = settings
   }
 
-  /** The email of the token, null when the SSO rejects it or it was issued to a client that may not call. */
-  async emailOf(accessToken: string): Promise<string | null> {
+  /**
+   * The username of the token, the `preferred_username` Synapse maps to the
+   * Matrix localpart; null when the SSO rejects it or it was issued to a client
+   * that may not call.
+   */
+  async usernameOf(accessToken: string): Promise<string | null> {
     const { userinfo, introspection } = await this.#discover()
     if (!(await this.#mayCall(introspection, accessToken))) return null
     const response = await call(
@@ -40,16 +45,17 @@ export class Sso {
       this.#fetch
     )
     if (response.status === 401) return null
-    const { email, email_verified: verified } = await readJson(
+    const { preferred_username: username } = await readJson(
       'sso',
       'userinfo',
       response
     )
-    if (typeof email !== 'string' || !email || verified === false) {
-      throw new Refusal(403, 'M_FORBIDDEN', 'The SSO knows no email for you')
+    const localpart = typeof username === 'string' ? username.toLowerCase() : ''
+    if (!LOCALPART.test(localpart)) {
+      throw new Refusal(403, 'M_FORBIDDEN', 'The SSO knows no username for you')
     }
 
-    return email.toLowerCase()
+    return localpart
   }
 
   /** RFC 7662: the token is active and was issued to, or for, a client allowed to call. */

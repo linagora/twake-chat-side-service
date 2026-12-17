@@ -18,8 +18,8 @@ import { isSameToken } from './transactions.ts'
 export interface BotsDeps {
   /** The homeserver whose users own the bots. */
   serverName: string
-  sso: Pick<Sso, 'emailOf'>
-  directory: Pick<Directory, 'localpartOfEmail'>
+  sso: Pick<Sso, 'usernameOf'>
+  directory: Pick<Directory, 'knows'>
   bots: Bots
   /** None when the deployment serves no bots: the routes answer 404. */
   homeserver: Pick<
@@ -102,13 +102,12 @@ async function resolveOwner(
   if (!token) {
     throw refuse(401, 'M_MISSING_TOKEN', 'A Twake SSO access token is required')
   }
-  const email = await deps.sso.emailOf(token)
-  if (!email) {
+  const localpart = await deps.sso.usernameOf(token)
+  if (!localpart) {
     throw refuse(401, 'M_UNKNOWN_TOKEN', 'The SSO rejects the access token')
   }
-  const localpart = await deps.directory.localpartOfEmail(email)
-  if (!localpart) {
-    throw refuse(403, 'M_FORBIDDEN', 'The directory knows no one by that email')
+  if (!(await deps.directory.knows(localpart))) {
+    throw refuse(403, 'M_FORBIDDEN', 'The directory knows no such user')
   }
   return `@${localpart}:${deps.serverName}`
 }

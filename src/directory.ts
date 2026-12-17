@@ -1,4 +1,9 @@
-import { Client, EqualityFilter, SubstringFilter } from 'ldapts'
+import {
+  Client,
+  EqualityFilter,
+  SizeLimitExceededError,
+  SubstringFilter
+} from 'ldapts'
 
 import { UPSTREAM_TIMEOUT_MS, UpstreamError } from './upstream.ts'
 
@@ -67,38 +72,43 @@ export class Directory {
     this.#settings = settings
   }
 
+  #filter(localpart: string): EqualityFilter | SubstringFilter {
+    const { uidAttribute } = this.#settings
+
+    return uidAttribute === 'mail'
+      ? new SubstringFilter({ attribute: 'mail', initial: `${localpart}@` })
+      : new EqualityFilter({ attribute: uidAttribute, value: localpart })
+  }
+
   async entry(localpart: string): Promise<DirectoryEntry> {
-    const { uidAttribute, orgAttribute } = this.#settings
-    const found = await this.#search(
-      uidAttribute === 'mail'
-        ? new SubstringFilter({ attribute: 'mail', initial: `${localpart}@` })
-        : new EqualityFilter({ attribute: uidAttribute, value: localpart }),
-      orgAttribute ? [orgAttribute] : []
-    )
+    const { orgAttribute } = this.#settings
+    const found = await this.#search(this.#filter(localpart), [
+      'mail',
+      'twakeWorkspaceUrl',
+      'workspaceUrl',
+      'entryUUID',
+      ...(orgAttribute ? [orgAttribute] : [])
+    ])
 
     return readEntry(found.length === 1 ? found[0] : undefined, orgAttribute)
   }
 
-  /** The Matrix localpart of the one entry that holds the email, null when none or several do. */
-  async localpartOfEmail(email: string): Promise<string | null> {
-    const { uidAttribute } = this.#settings
-    const found = await this.#search(
-      new EqualityFilter({ attribute: 'mail', value: email }),
-      [uidAttribute]
+  /**
+   * Whether exactly one entry has that localpart. The owner of a bot is the
+   * localpart Synapse maps from the `preferred_username` of the SSO, which
+   * need not be, or match, any email of the entry.
+   */
+  async knows(localpart: string): Promise<boolean> {
+    // '1.1' asks for no attribute (RFC 4511); two entries are enough to refuse
+    return (
+      (await this.#search(this.#filter(localpart), ['1.1'], 2)).length === 1
     )
-    if (found.length !== 1) return null
-    if (uidAttribute === 'mail') return email.split('@')[0] ?? null
-
-    const uid = Object.entries(found[0] ?? {}).find(
-      ([name]) => name.toLowerCase() === uidAttribute.toLowerCase()
-    )
-
-    return single(uid?.[1])
   }
 
   async #search(
     filter: EqualityFilter | SubstringFilter,
-    extra: string[]
+    attributes: string[],
+    sizeLimit = 0
   ): Promise<Record<string, unknown>[]> {
     const { url, base, bindDn, bindPassword } = this.#settings
     const client = new Client({
@@ -113,17 +123,14 @@ export class Directory {
       const { searchEntries } = await client.search(base, {
         scope: 'sub',
         filter,
-        attributes: [
-          'mail',
-          'twakeWorkspaceUrl',
-          'workspaceUrl',
-          'entryUUID',
-          ...extra
-        ]
+        attributes,
+        sizeLimit
       })
 
       return searchEntries
     } catch (err) {
+      // More entries than the limit asked: not one entry
+      if (err instanceof SizeLimitExceededError) return []
       throw new UpstreamError(
         'directory',
         err instanceof Error ? err.message : String(err)

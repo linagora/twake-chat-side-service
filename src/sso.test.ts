@@ -17,7 +17,7 @@ const urlOf = (input: Parameters<typeof fetch>[0]) =>
   new URL(input instanceof Request ? input.url : input).href
 
 function sso(
-  userinfo: () => Response = () => json(200, { email: 'alice@example.org' }),
+  userinfo: () => Response = () => json(200, { preferred_username: 'alice' }),
   introspection: () => Response = () =>
     json(200, { active: true, client_id: 'chat' }),
   discovery: Record<string, unknown> = {
@@ -46,10 +46,10 @@ function sso(
 }
 
 describe('Sso', () => {
-  it('reads the email of the Twake SSO access token at the userinfo endpoint its discovery names', async () => {
+  it('reads the username of the Twake SSO access token at the userinfo endpoint its discovery names', async () => {
     const { sso: client, fetcher } = sso()
 
-    expect(await client.emailOf('sso-token')).toBe('alice@example.org')
+    expect(await client.usernameOf('sso-token')).toBe('alice')
 
     const userinfo = fetcher.mock.calls.find(([url]) => urlOf(url) === USERINFO)
     expect(userinfo?.[1]?.headers).toMatchObject({
@@ -60,35 +60,62 @@ describe('Sso', () => {
   it('answers null when the SSO rejects the token', async () => {
     const { sso: client } = sso(() => json(401, { error: 'invalid_token' }))
 
-    expect(await client.emailOf('stale')).toBeNull()
+    expect(await client.usernameOf('stale')).toBeNull()
   })
 
-  it('refuses a token whose userinfo holds no email', async () => {
-    const { sso: client } = sso(() => json(200, { sub: 'x' }))
-
-    await expect(client.emailOf('t')).rejects.toMatchObject({
-      status: 403
-    })
-    await expect(client.emailOf('t')).rejects.toBeInstanceOf(Refusal)
-  })
-
-  it('refuses a userinfo whose email is not verified, as one with no email', async () => {
+  it('lowercases the username', async () => {
     const { sso: client } = sso(() =>
-      json(200, { email: 'alice@example.org', email_verified: false })
+      json(200, { preferred_username: 'Alice.Martin' })
     )
 
-    await expect(client.emailOf('t')).rejects.toBeInstanceOf(Refusal)
-    await expect(client.emailOf('t')).rejects.toMatchObject({ status: 403 })
+    expect(await client.usernameOf('t')).toBe('alice.martin')
   })
 
-  it('accepts a verified email, and one whose verification the SSO does not state', async () => {
-    const verified = sso(() =>
-      json(200, { email: 'Alice@example.org', email_verified: true })
-    )
-    const silent = sso(() => json(200, { email: 'alice@example.org' }))
+  it('takes the username whatever the email says, verified or not', async () => {
+    for (const info of [
+      { preferred_username: 'cguyon', email: 'other@example.org' },
+      { preferred_username: 'cguyon', email: 'x@y.org', email_verified: false },
+      { preferred_username: 'cguyon' }
+    ]) {
+      const { sso: client } = sso(() => json(200, info))
 
-    expect(await verified.sso.emailOf('t')).toBe('alice@example.org')
-    expect(await silent.sso.emailOf('t')).toBe('alice@example.org')
+      expect(await client.usernameOf('t')).toBe('cguyon')
+    }
+  })
+
+  it('accepts every character a Matrix localpart may hold', async () => {
+    const { sso: client } = sso(() =>
+      json(200, { preferred_username: 'a.b_c=d-e/f+9' })
+    )
+
+    expect(await client.usernameOf('t')).toBe('a.b_c=d-e/f+9')
+  })
+
+  it('refuses a userinfo with no usable username, as one the SSO knows none for', async () => {
+    const bad: unknown[] = [
+      undefined,
+      '',
+      42,
+      null,
+      ['alice'],
+      'alice martin',
+      'alice@example.org',
+      'élodie',
+      '@alice',
+      'alice:example.org'
+    ]
+    for (const value of bad) {
+      const { sso: client } = sso(() =>
+        json(200, { email: 'alice@example.org', preferred_username: value })
+      )
+
+      await expect(client.usernameOf('t')).rejects.toBeInstanceOf(Refusal)
+      await expect(client.usernameOf('t')).rejects.toMatchObject({
+        status: 403,
+        errcode: 'M_FORBIDDEN',
+        message: 'The SSO knows no username for you'
+      })
+    }
   })
 
   it('fails as an upstream when the SSO is down or has no discovery', async () => {
@@ -97,7 +124,7 @@ describe('Sso', () => {
       vi.fn<typeof fetch>(() => Promise.resolve(json(500, {})))
     )
 
-    await expect(down.emailOf('t')).rejects.toBeInstanceOf(UpstreamError)
+    await expect(down.usernameOf('t')).rejects.toBeInstanceOf(UpstreamError)
   })
 
   describe('the audience of the token', () => {
@@ -107,7 +134,7 @@ describe('Sso', () => {
     it('introspects the token as the service, before it reads the userinfo', async () => {
       const { sso: client, fetcher } = sso()
 
-      await client.emailOf('sso-token')
+      await client.usernameOf('sso-token')
 
       const calls = urls(fetcher)
       expect(calls.indexOf(INTROSPECT)).toBeGreaterThan(-1)
@@ -130,7 +157,7 @@ describe('Sso', () => {
         json(200, { active: false })
       )
 
-      expect(await client.emailOf('t')).toBeNull()
+      expect(await client.usernameOf('t')).toBeNull()
       expect(urls(fetcher)).not.toContain(USERINFO)
     })
 
@@ -139,14 +166,14 @@ describe('Sso', () => {
         json(200, { active: true, client_id: 'drive' })
       )
 
-      expect(await client.emailOf('t')).toBeNull()
+      expect(await client.usernameOf('t')).toBeNull()
       expect(urls(fetcher)).not.toContain(USERINFO)
     })
 
     it('answers null for an active token that names no client and no audience', async () => {
       const { sso: client } = sso(undefined, () => json(200, { active: true }))
 
-      expect(await client.emailOf('t')).toBeNull()
+      expect(await client.usernameOf('t')).toBeNull()
     })
 
     it('accepts any allowed client id, or an allowed audience, a string or a list', async () => {
@@ -157,7 +184,7 @@ describe('Sso', () => {
       ]) {
         const { sso: client } = sso(undefined, () => json(200, body))
 
-        expect(await client.emailOf('t')).toBe('alice@example.org')
+        expect(await client.usernameOf('t')).toBe('alice')
       }
     })
 
@@ -165,7 +192,9 @@ describe('Sso', () => {
       for (const status of [500, 401]) {
         const { sso: client, fetcher } = sso(undefined, () => json(status, {}))
 
-        await expect(client.emailOf('t')).rejects.toBeInstanceOf(UpstreamError)
+        await expect(client.usernameOf('t')).rejects.toBeInstanceOf(
+          UpstreamError
+        )
         expect(urls(fetcher)).not.toContain(USERINFO)
       }
     })
@@ -175,7 +204,7 @@ describe('Sso', () => {
         userinfo_endpoint: USERINFO
       })
 
-      await expect(client.emailOf('t')).rejects.toBeInstanceOf(UpstreamError)
+      await expect(client.usernameOf('t')).rejects.toBeInstanceOf(UpstreamError)
     })
   })
 })

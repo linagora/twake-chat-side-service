@@ -126,7 +126,8 @@ All required unless a default is given.
   `twakeorg` of the [activity](#activity), which needs it wherever people
   belong to an organization; the analytics no longer use it.
 - `LDAP_UID_ATTRIBUTE`: the attribute that gives the Matrix localpart (see
-  [LDAP](#ldap)), `uid` by default. `mail` means the local part of the email.
+  [LDAP](#ldap)), `uid` by default. `mail` means the local part of the email,
+  and the bots refuse it (see [Bots](#bots)).
 - `AMQP_URL` (optional, secret): the RabbitMQ of the platform, for
   example `amqp://user:secret@rabbitmq:5672`. Without it, the analytics route
   answers 202 and publishes nothing.
@@ -165,6 +166,8 @@ All required unless a default is given.
   client ids of the apps whose tokens may call, comma separated:
   `SSO_BOT_CLIENT_IDS` is Twake Chat's client id. A token issued to another
   client, or not active, is refused. Without them, the bot routes answer 404.
+  The owner of a bot is the `preferred_username` of that token (userinfo, so
+  the token needs the `profile` scope).
 - `BOTS_SENDER_LOCALPART`: the `sender_localpart` of that registration,
   `_twake_bots` by default.
 - `TRUST_PROXY_HOPS`: how many proxies in front of the service set
@@ -462,7 +465,8 @@ One entry per Matrix user, found under `LDAP_BASE` by one search on
 `LDAP_UID_ATTRIBUTE`, with no other try. The attribute gives the localpart.
 With `mail`, the localpart is the local part of the email, at any domain. Set
 it for each deployment: `mail` on tenants, where the homeserver names users
-after their email, and `uid` where it uses the username. One entry is the
+after their email, and `uid` where it uses the username. The bots refuse
+`mail`: the service does not start with it. One entry is the
 user; none or several, nobody. `twakeWorkspaceUrl` (or the older
 `workspaceUrl`) goes to Meet as `twake_instance` when present.
 
@@ -492,6 +496,13 @@ of each: the hook `owner-deactivated` is only the fast path, this sweep catches
 the owners it missed. A failure is logged and the next pass tries again.
 
 Nothing is watched without the `BOTS_*` variables.
+
+The owner of a bot is the `preferred_username` of the Chat SSO token (read from
+userinfo, so the token needs the `profile` scope). It must be the Matrix
+localpart Synapse maps from it, and the directory must hold exactly one entry
+whose `LDAP_UID_ATTRIBUTE` is that localpart, else the owner gets 403. The
+bots refuse `LDAP_UID_ATTRIBUTE=mail` (any case): a username equal to another
+person's email local part would own that person's bots.
 
 ## Postgres
 
