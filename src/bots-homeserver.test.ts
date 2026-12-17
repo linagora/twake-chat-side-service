@@ -306,4 +306,63 @@ describe('BotsHomeserver', () => {
       ).rejects.toBeInstanceOf(UpstreamError)
     }
   })
+
+  it('lists the rooms the bot is in, as the bot through the application service', async () => {
+    const { client, seen } = homeserver(() => ({
+      body: { joined_rooms: ['!a:example.org', '!b:example.org'] }
+    }))
+
+    expect(await client.joinedRooms(BOT)).toEqual([
+      '!a:example.org',
+      '!b:example.org'
+    ])
+
+    expect(seen).toEqual([
+      {
+        method: 'GET',
+        path: '/_matrix/client/v3/joined_rooms',
+        query: { user_id: BOT },
+        authorization: `Bearer ${AS_TOKEN}`,
+        body: null
+      }
+    ])
+  })
+
+  it('lists no room for an account the homeserver does not know, and fails as an upstream on no list', async () => {
+    const unknown = homeserver(() => ({
+      status: 404,
+      body: { errcode: 'M_UNKNOWN' }
+    }))
+    expect(await unknown.client.joinedRooms(BOT)).toEqual([])
+
+    for (const answer of [{ status: 500 }, { body: { joined_rooms: 'all' } }]) {
+      const { client } = homeserver(() => answer)
+
+      await expect(client.joinedRooms(BOT)).rejects.toBeInstanceOf(
+        UpstreamError
+      )
+    }
+  })
+
+  it('makes the bot leave a room, as the bot through the application service', async () => {
+    const { client, seen } = homeserver()
+
+    await client.leave(BOT, '!a:example.org')
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({
+      method: 'POST',
+      path: '/_matrix/client/v3/rooms/!a:example.org/leave',
+      query: { user_id: BOT },
+      authorization: `Bearer ${AS_TOKEN}`
+    })
+  })
+
+  it('fails as an upstream when the homeserver refuses the leave', async () => {
+    const { client } = homeserver(() => ({ status: 500 }))
+
+    await expect(client.leave(BOT, '!a:example.org')).rejects.toBeInstanceOf(
+      UpstreamError
+    )
+  })
 })

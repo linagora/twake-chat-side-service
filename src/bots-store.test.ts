@@ -259,6 +259,73 @@ describe('Bots supervision', () => {
     ).toBe(false)
   })
 
+  describe('the rooms the owner limits a bot to', () => {
+    const ROOMS = ['!a:example.org', '!b:example.org']
+
+    it('has no limit by default', async () => {
+      await bots.add(bot(ALICE, 'helper'), 5)
+
+      expect((await bots.find(HELPER))?.scope).toBeNull()
+      expect(await bots.scoped()).toEqual([])
+    })
+
+    it('keeps the rooms and reads them back, an empty list included', async () => {
+      await bots.add(bot(ALICE, 'helper'), 5)
+
+      await bots.setScope(HELPER, ROOMS)
+      expect((await bots.find(HELPER))?.scope).toEqual(ROOMS)
+
+      await bots.setScope(HELPER, [])
+      expect((await bots.find(HELPER))?.scope).toEqual([])
+    })
+
+    it('lifts the limit with null', async () => {
+      await bots.add(bot(ALICE, 'helper'), 5)
+      await bots.setScope(HELPER, ROOMS)
+
+      await bots.setScope(HELPER, null)
+
+      expect((await bots.find(HELPER))?.scope).toBeNull()
+      expect(await bots.scoped()).toEqual([])
+    })
+
+    it('lists the limited bots with their rooms, and only them', async () => {
+      await bots.add(bot(ALICE, 'helper'), 5)
+      await bots.add(bot(ALICE, 'other'), 5)
+      await bots.add(bot(BOB, 'two'), 5)
+      await bots.setScope(HELPER, ROOMS)
+      await bots.setScope('@bot.bob.two:example.org', [])
+
+      expect(
+        (await bots.scoped()).sort((a, b) => a.userId.localeCompare(b.userId))
+      ).toEqual([
+        { userId: HELPER, scope: ROOMS },
+        { userId: '@bot.bob.two:example.org', scope: [] }
+      ])
+    })
+
+    it('changes nothing for a bot that does not exist', async () => {
+      await bots.setScope('@bot.alice.none:example.org', ROOMS)
+
+      expect(await bots.scoped()).toEqual([])
+    })
+
+    it('migrates a table made before the scopes, keeping its bots', async () => {
+      await pool`drop table bots`
+      await pool`create table bots (
+        user_id text primary key,
+        owner text not null,
+        name text not null,
+        created_at timestamptz not null default now()
+      )`
+      await pool`insert into bots (user_id, owner, name) values (${HELPER}, ${ALICE}, 'helper')`
+
+      await bots.migrate()
+
+      expect((await bots.find(HELPER))?.scope).toBeNull()
+    })
+  })
+
   it('migrates a table made before supervision, keeping its bots', async () => {
     await pool`drop table bots`
     await pool`create table bots (
