@@ -1,3 +1,4 @@
+import { SizeLimitExceededError } from 'ldapts'
 import type { EqualityFilter, SubstringFilter } from 'ldapts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Directory, readEntry } from './directory.ts'
@@ -5,7 +6,9 @@ import { Directory, readEntry } from './directory.ts'
 const ldap = vi.hoisted(() => ({
   entries: [] as Record<string, string>[],
   /** Every search the client received, to assert there is exactly one. */
-  searches: [] as unknown[]
+  searches: [] as unknown[],
+  /** The options of every search, to assert what is asked of the server. */
+  options: [] as { attributes?: string[]; sizeLimit?: number }[]
 }))
 
 vi.mock('ldapts', async importOriginal => ({
@@ -16,9 +19,15 @@ vi.mock('ldapts', async importOriginal => ({
     }
     search(
       _base: string,
-      { filter }: { filter: EqualityFilter | SubstringFilter }
+      options: {
+        filter: EqualityFilter | SubstringFilter
+        attributes?: string[]
+        sizeLimit?: number
+      }
     ) {
+      const { filter } = options
       ldap.searches.push(filter)
+      ldap.options.push(options)
       const matches = (entry: Record<string, string>) => {
         const held = entry[filter.attribute]
         if ('value' in filter) {
@@ -28,7 +37,14 @@ vi.mock('ldapts', async importOriginal => ({
         return held !== undefined && held.startsWith(filter.initial)
       }
 
-      return Promise.resolve({ searchEntries: ldap.entries.filter(matches) })
+      const found = ldap.entries.filter(matches)
+      const { sizeLimit = 0 } = options
+      // A server stops at the limit and says so, it does not truncate silently
+      if (sizeLimit > 0 && found.length > sizeLimit) {
+        return Promise.reject(new SizeLimitExceededError('size limit exceeded'))
+      }
+
+      return Promise.resolve({ searchEntries: found })
     }
   }
 }))
@@ -46,6 +62,7 @@ describe('Directory', () => {
   beforeEach(() => {
     ldap.entries = []
     ldap.searches = []
+    ldap.options = []
   })
 
   describe('when the localpart is the uid', () => {
@@ -81,6 +98,17 @@ describe('Directory', () => {
       ]
 
       expect((await byUid.entry('dave')).email).toBe(null)
+    })
+
+    it('still reads none when three entries hold the uid, with no limit asked', async () => {
+      ldap.entries = [
+        { uid: 'dave', mail: 'dave1@example.org' },
+        { uid: 'dave', mail: 'dave2@example.org' },
+        { uid: 'dave', mail: 'dave3@example.org' }
+      ]
+
+      expect((await byUid.entry('dave')).email).toBe(null)
+      expect(ldap.options[0]?.sizeLimit ?? 0).toBe(0)
     })
 
     it('searches once, even when it finds nobody', async () => {
@@ -168,6 +196,22 @@ describe('Directory', () => {
       ]
 
       expect(await byMail.knows('sam')).toBe(false)
+    })
+
+    it('knows nobody, and does not fail, when the server stops at its limit on three entries', async () => {
+      ldap.entries = [
+        { uid: 'dave', mail: 'dave1@example.org' },
+        { uid: 'dave', mail: 'dave2@example.org' },
+        { uid: 'dave', mail: 'dave3@example.org' }
+      ]
+
+      expect(await byUid.knows('dave')).toBe(false)
+    })
+
+    it('asks the server for no attribute', async () => {
+      await byUid.knows('x')
+
+      expect(ldap.options[0]?.attributes).toEqual(['1.1'])
     })
 
     it('searches once', async () => {
