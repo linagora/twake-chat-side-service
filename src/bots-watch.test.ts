@@ -32,6 +32,8 @@ type Homeserver = Pick<
   | 'masterKey'
   | 'deactivate'
   | 'deactivatedOwners'
+  | 'joinedRooms'
+  | 'leave'
 >
 
 let testDb: TestDb
@@ -58,7 +60,9 @@ function homeserver(): {
     deactivate: vi.fn<Homeserver['deactivate']>(() => Promise.resolve()),
     deactivatedOwners: vi.fn<Homeserver['deactivatedOwners']>(() =>
       Promise.resolve([])
-    )
+    ),
+    joinedRooms: vi.fn<Homeserver['joinedRooms']>(() => Promise.resolve([])),
+    leave: vi.fn<Homeserver['leave']>(() => Promise.resolve())
   }
 }
 
@@ -584,5 +588,77 @@ describe('watchBots, the owners that were deactivated', () => {
     })
     expect(await ids()).toEqual([HELPER])
     expect(hs.deactivate).not.toHaveBeenCalled()
+  })
+})
+
+describe('watchBots, the rooms the owners limited the bots to', () => {
+  const A = '!a:example.org'
+  const B = '!b:example.org'
+  let stop: (() => void) | undefined
+  afterEach(() => {
+    stop?.()
+  })
+
+  async function limited(userId: string, rooms: string[] | null) {
+    await store.add({ userId, owner: ALICE, name: 'x' }, 5)
+    await store.setScope(userId, rooms)
+  }
+
+  it('makes a limited bot leave the rooms outside its list, on each pass', async () => {
+    const hs = homeserver()
+    hs.joinedRooms.mockResolvedValue([A, B])
+    await limited(HELPER, [A])
+
+    stop = watchBots({ bots: store, homeserver: hs, intervalMs: 10 })
+
+    await vi.waitFor(() => {
+      expect(hs.leave.mock.calls.length).toBeGreaterThanOrEqual(2)
+    })
+    expect(hs.joinedRooms).toHaveBeenCalledWith(HELPER)
+    expect(
+      hs.leave.mock.calls.every(call => call[0] === HELPER && call[1] === B)
+    ).toBe(true)
+  })
+
+  it('leaves a bot in the rooms of its list, and a bot with no limit anywhere', async () => {
+    const hs = homeserver()
+    hs.joinedRooms.mockResolvedValue([A, B])
+    await limited(HELPER, [A, B])
+    await limited(OTHER, null)
+
+    stop = watchBots({ bots: store, homeserver: hs, intervalMs: 10 })
+
+    await vi.waitFor(() => {
+      expect(hs.joinedRooms).toHaveBeenCalled()
+    })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(hs.leave).not.toHaveBeenCalled()
+    expect(hs.joinedRooms.mock.calls.every(call => call[0] === HELPER)).toBe(
+      true
+    )
+  })
+
+  it('goes on with the other bots when one fails, and logs it under err', async () => {
+    const hs = homeserver()
+    const warn = vi.fn<(fields: object, message: string) => void>()
+    hs.joinedRooms.mockImplementation(userId =>
+      userId === HELPER
+        ? Promise.reject(new UpstreamError('homeserver', 'down'))
+        : Promise.resolve([A, B])
+    )
+    await limited(HELPER, [])
+    await limited(OTHER, [])
+
+    stop = watchBots({
+      bots: store,
+      homeserver: hs,
+      intervalMs: 60_000,
+      log: { warn }
+    })
+
+    await vi.waitFor(() => {
+      expect(hs.leave).toHaveBeenCalledWith(OTHER, B)
+    })
+    expect(warn.mock.calls.some(([fields]) => 'err' in fields)).toBe(true)
   })
 })

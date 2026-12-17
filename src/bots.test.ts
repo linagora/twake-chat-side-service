@@ -34,7 +34,12 @@ type Homeserver = Pick<
   | 'setName'
   | 'backupVersion'
   | 'masterKey'
+  | 'joinedRooms'
+  | 'leave'
 >
+
+/** The rooms each bot is in, for `joinedRooms` and `leave` of the fake homeserver. */
+let joined: Map<string, string[]>
 
 let testDb: TestDb
 let pool: postgres.Sql
@@ -79,6 +84,17 @@ function fakes() {
       Promise.resolve('v1')
     ),
     masterKey: vi.fn<Homeserver['masterKey']>(() => Promise.resolve('MASTER')),
+    joinedRooms: vi.fn<Homeserver['joinedRooms']>(userId =>
+      Promise.resolve([...(joined.get(userId) ?? [])])
+    ),
+    leave: vi.fn<Homeserver['leave']>((userId, roomId) => {
+      log.push(`leave ${userId} ${roomId}`)
+      joined.set(
+        userId,
+        (joined.get(userId) ?? []).filter(room => room !== roomId)
+      )
+      return Promise.resolve()
+    }),
     setName: vi.fn<Homeserver['setName']>((roomId, userId, name) => {
       log.push(`setName ${roomId} ${userId} ${name}`)
       return Promise.resolve()
@@ -149,6 +165,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await pool`truncate bots, bots_control`
   log = []
+  joined = new Map()
   deps = fakes()
 })
 
@@ -973,6 +990,205 @@ describe('POST /_twake/bots/owner-deactivated', () => {
 
       expect(response.statusCode).toBe(204)
     }
+  })
+})
+
+describe('POST /_twake/bots/scope-changed', () => {
+  const A = '!a:example.org'
+  const B = '!b:example.org'
+  const C = '!c:example.org'
+  const hook = (
+    body: unknown,
+    headers: Record<string, string> = as(HS_TOKEN)
+  ) => ask('POST', '/_twake/bots/scope-changed', body, headers)
+  const left = () => log.filter(line => line.startsWith('leave')).sort()
+
+  beforeEach(async () => {
+    await create('one')
+    await create('two')
+    await create('mine', 'Mine', as('sso-bob'))
+    joined.set(ALICE_BOT('one'), [A, B, C])
+    joined.set(ALICE_BOT('two'), [A, B])
+    joined.set(BOB_BOT('mine'), [A, B])
+    log.length = 0
+  })
+
+  it('makes a bot leave every room outside its list, stores the list, answers 204', async () => {
+    const response = await hook({
+      owner: `@alice:${SERVER}`,
+      scopes: { [ALICE_BOT('one')]: { rooms: [A] } }
+    })
+
+    expect([response.statusCode, response.body]).toEqual([204, ''])
+    expect(left()).toEqual([
+      `leave ${ALICE_BOT('one')} ${B}`,
+      `leave ${ALICE_BOT('one')} ${C}`
+    ])
+    expect((await store.find(ALICE_BOT('one')))?.scope).toEqual([A])
+  })
+
+  it('makes a bot limited to nowhere leave every room', async () => {
+    await hook({
+      owner: `@alice:${SERVER}`,
+      scopes: { [ALICE_BOT('two')]: { rooms: [] } }
+    })
+
+    expect(left()).toEqual([
+      `leave ${ALICE_BOT('two')} ${A}`,
+      `leave ${ALICE_BOT('two')} ${B}`
+    ])
+    expect((await store.find(ALICE_BOT('two')))?.scope).toEqual([])
+  })
+
+  it('leaves alone a bot without an entry and lifts its stored limit', async () => {
+    await store.setScope(ALICE_BOT('two'), [A])
+
+    await hook({
+      owner: `@alice:${SERVER}`,
+      scopes: { [ALICE_BOT('one')]: { rooms: [A] } }
+    })
+
+    expect(left().some(line => line.includes(ALICE_BOT('two')))).toBe(false)
+    expect((await store.find(ALICE_BOT('two')))?.scope).toBeNull()
+  })
+
+  it('lifts every limit when the owner has no entry left', async () => {
+    await store.setScope(ALICE_BOT('one'), [A])
+
+    const response = await hook({ owner: `@alice:${SERVER}`, scopes: {} })
+
+    expect(response.statusCode).toBe(204)
+    expect(left()).toEqual([])
+    expect((await store.find(ALICE_BOT('one')))?.scope).toBeNull()
+  })
+
+  it('ignores a bot of another owner, one it does not know, and what is not a bot id', async () => {
+    const response = await hook({
+      owner: `@alice:${SERVER}`,
+      scopes: {
+        [BOB_BOT('mine')]: { rooms: [] },
+        [ALICE_BOT('ghost')]: { rooms: [] },
+        '@carol:example.org': { rooms: [] }
+      }
+    })
+
+    expect(response.statusCode).toBe(204)
+    expect(left()).toEqual([])
+    expect((await store.find(BOB_BOT('mine')))?.scope).toBeNull()
+    expect(await store.find(ALICE_BOT('ghost'))).toBeNull()
+  })
+
+  it('goes on with the other rooms and bots when one leave fails', async () => {
+    deps.homeserver.leave.mockImplementation((userId, roomId) => {
+      if (roomId === B) {
+        return Promise.reject(new UpstreamError('homeserver', 'down'))
+      }
+      log.push(`leave ${userId} ${roomId}`)
+      return Promise.resolve()
+    })
+
+    await hook({
+      owner: `@alice:${SERVER}`,
+      scopes: {
+        [ALICE_BOT('one')]: { rooms: [] },
+        [ALICE_BOT('two')]: { rooms: [] }
+      }
+    })
+
+    expect(left()).toEqual([
+      `leave ${ALICE_BOT('one')} ${A}`,
+      `leave ${ALICE_BOT('one')} ${C}`,
+      `leave ${ALICE_BOT('two')} ${A}`
+    ])
+  })
+
+  it('refuses any other token, the SSO token of the owner included, and a request without one', async () => {
+    for (const headers of [as('wrong'), HEADERS, {}]) {
+      const response = await hook(
+        {
+          owner: `@alice:${SERVER}`,
+          scopes: { [ALICE_BOT('one')]: { rooms: [] } }
+        },
+        headers
+      )
+
+      expect(response.statusCode).toBe(403)
+    }
+    expect(left()).toEqual([])
+    expect((await store.find(ALICE_BOT('one')))?.scope).toBeNull()
+  })
+
+  it('refuses a body that is not an owner of this server and scopes of room lists', async () => {
+    const bodies = [
+      undefined,
+      { scopes: {} },
+      { owner: `@alice:${SERVER}` },
+      { owner: '@alice:elsewhere.org', scopes: {} },
+      { owner: 'alice', scopes: {} },
+      { owner: `@alice:${SERVER}`, scopes: [] },
+      { owner: `@alice:${SERVER}`, scopes: { [ALICE_BOT('one')]: {} } },
+      {
+        owner: `@alice:${SERVER}`,
+        scopes: { [ALICE_BOT('one')]: { rooms: 'all' } }
+      },
+      {
+        owner: `@alice:${SERVER}`,
+        scopes: { [ALICE_BOT('one')]: { rooms: [1] } }
+      }
+    ]
+    for (const body of bodies) {
+      const response = await hook(body)
+
+      expect([body, response.statusCode]).toEqual([body, 400])
+    }
+    expect(left()).toEqual([])
+  })
+
+  it('refuses a list of rooms or a map of bots without bounds', async () => {
+    const rooms = Array.from({ length: 5001 }, (_, n) => `!r${String(n)}:x.org`)
+    const scopes = Object.fromEntries(
+      Array.from({ length: 201 }, (_, n) => [
+        `@bot.alice.b${String(n)}:${SERVER}`,
+        { rooms: [] }
+      ])
+    )
+
+    expect(
+      (
+        await hook({
+          owner: `@alice:${SERVER}`,
+          scopes: { [ALICE_BOT('one')]: { rooms } }
+        })
+      ).statusCode
+    ).toBe(400)
+    expect((await hook({ owner: `@alice:${SERVER}`, scopes })).statusCode).toBe(
+      400
+    )
+  })
+
+  it('is not limited by the rate limit of the owners', async () => {
+    const limited = app({ rateLimit: new RateLimit(1) })
+    for (let n = 0; n < 3; n++) {
+      const response = await limited.inject({
+        method: 'POST',
+        url: '/_twake/bots/scope-changed',
+        headers: as(HS_TOKEN),
+        payload: { owner: `@alice:${SERVER}`, scopes: {} }
+      })
+
+      expect(response.statusCode).toBe(204)
+    }
+  })
+
+  it('answers 404 when the deployment serves no bots', async () => {
+    const response = await app({ homeserver: null, hsToken: null }).inject({
+      method: 'POST',
+      url: '/_twake/bots/scope-changed',
+      headers: as(HS_TOKEN),
+      payload: { owner: `@alice:${SERVER}`, scopes: {} }
+    })
+
+    expect(response.statusCode).toBe(404)
   })
 })
 

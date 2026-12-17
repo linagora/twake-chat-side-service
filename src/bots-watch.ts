@@ -13,7 +13,7 @@ type Homeserver = Pick<
 
 export interface WatchDeps {
   bots: Pick<Bots, 'suspend' | 'watched'> &
-    Partial<Pick<Bots, 'owners' | 'list' | 'remove'>>
+    Partial<Pick<Bots, 'owners' | 'list' | 'remove' | 'scoped'>>
   homeserver: Pick<
     BotsHomeserver,
     | 'devices'
@@ -22,6 +22,8 @@ export interface WatchDeps {
     | 'masterKey'
     | 'deactivate'
     | 'deactivatedOwners'
+    | 'joinedRooms'
+    | 'leave'
   >
   log?: { warn: (fields: object, message: string) => void }
 }
@@ -111,6 +113,44 @@ export async function deleteOwnerBots(
   )
 }
 
+/** Makes the bot leave every room outside `rooms`, each one though another failed; what failed, if anything. */
+export async function enforceScope(
+  homeserver: Pick<BotsHomeserver, 'joinedRooms' | 'leave'>,
+  userId: string,
+  rooms: string[]
+): Promise<unknown[]> {
+  const allowed = new Set(rooms)
+  const failures: unknown[] = []
+  for (const room of await homeserver.joinedRooms(userId)) {
+    if (allowed.has(room)) continue
+    await homeserver.leave(userId, room).catch((err: unknown) => {
+      failures.push(err)
+    })
+  }
+  return failures
+}
+
+/** Applies the stored limits again: a leave that failed, or a room joined since, is caught on the next pass. */
+async function sweepScopes({
+  bots,
+  homeserver,
+  log
+}: WatchDeps): Promise<void> {
+  try {
+    for (const { userId, scope } of (await bots.scoped?.()) ?? []) {
+      try {
+        for (const err of await enforceScope(homeserver, userId, scope)) {
+          log?.warn({ userId, err }, 'bot not left a room')
+        }
+      } catch (err) {
+        log?.warn({ userId, err }, 'bot scope not applied')
+      }
+    }
+  } catch (err) {
+    log?.warn({ err }, 'bot scopes not listed')
+  }
+}
+
 const canSweep = (
   bots: WatchDeps['bots']
 ): bots is Required<WatchDeps['bots']> =>
@@ -154,6 +194,7 @@ export function watchBots(
       deps.log?.warn({ err }, 'bots not listed')
     } finally {
       if (!stopped) await sweepDeactivatedOwners(deps)
+      if (!stopped) await sweepScopes(deps)
       if (!stopped) timer = setTimeout(() => void pass(), deps.intervalMs)
     }
   }

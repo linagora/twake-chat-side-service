@@ -119,6 +119,31 @@ export class BotsHomeserver {
     return Object.values(keys ?? {})[0] ?? null
   }
 
+  /** The rooms the bot is in, none for an account the homeserver does not know. */
+  async joinedRooms(userId: string): Promise<string[]> {
+    const response = await this.#send('GET', '/joined_rooms', {
+      query: { user_id: userId }
+    })
+    if (await isUnknownAccount(response)) return []
+    const { joined_rooms: rooms } = await readJson(
+      'homeserver',
+      '/joined_rooms',
+      response
+    )
+    if (!Array.isArray(rooms)) {
+      throw new UpstreamError('homeserver', '/joined_rooms answered no list')
+    }
+
+    return rooms.map(String)
+  }
+
+  /** Makes the bot leave the room, as the bot. */
+  async leave(userId: string, roomId: string): Promise<void> {
+    await this.#ok('POST', `/rooms/${encodeURIComponent(roomId)}/leave`, {
+      query: { user_id: userId }
+    })
+  }
+
   async deactivate(userId: string): Promise<void> {
     const response = await this.#send('POST', '/account/deactivate', {
       query: { user_id: userId },

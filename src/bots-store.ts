@@ -20,10 +20,12 @@ export interface WatchedBot extends Bot {
   status: 'active' | 'suspended'
   suspendedReason: SuspendedReason | null
   expected: Expected | null
+  /** The rooms the owner limits the bot to, null for no limit. */
+  scope: string[] | null
 }
 
 const WATCHED = `user_id as "userId", owner, name, status,
-  suspended_reason as "suspendedReason", expected`
+  suspended_reason as "suspendedReason", expected, scope`
 
 /** The bot accounts and who owns them, shared by every replica. */
 export class Bots {
@@ -46,7 +48,8 @@ export class Bots {
       await sql`alter table bots
         add column if not exists status text not null default 'active',
         add column if not exists suspended_reason text,
-        add column if not exists expected jsonb`
+        add column if not exists expected jsonb,
+        add column if not exists scope jsonb`
       await sql`create index if not exists bots_owner on bots (owner)`
       await sql`create table if not exists bots_control (
         only_row boolean primary key default true check (only_row),
@@ -114,6 +117,20 @@ export class Bots {
     return this.#sql<WatchedBot[]>`
       select ${this.#sql.unsafe(WATCHED)} from bots
       where expected is not null order by created_at, user_id`
+  }
+
+  /** The bots whose owner limited them to some rooms. */
+  async scoped(): Promise<{ userId: string; scope: string[] }[]> {
+    return this.#sql<{ userId: string; scope: string[] }[]>`
+      select user_id as "userId", scope from bots
+      where scope is not null order by created_at, user_id`
+  }
+
+  /** The rooms the bot is limited to; null lifts the limit. */
+  async setScope(userId: string, rooms: string[] | null): Promise<void> {
+    await this.#sql`update bots
+      set scope = ${rooms === null ? null : this.#sql.json(rooms)}
+      where user_id = ${userId}`
   }
 
   /** Records the state the bot must keep; a new one ends a suspension. */
