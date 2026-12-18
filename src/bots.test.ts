@@ -1374,6 +1374,24 @@ describe('POST /bots/:userId/supervision', () => {
     expect(recorded).toEqual([...rest, issued()[5] as string])
   })
 
+  it('answers 502 and gives no token when the oldest device cannot be deleted at the sixth call, keeping the five recorded', async () => {
+    for (let n = 0; n < 5; n++) expect((await issue()).statusCode).toBe(201)
+    const recorded = issued()
+    log.length = 0
+    deps.homeserver.deleteDevice.mockRejectedValueOnce(
+      new UpstreamError('homeserver', 'down')
+    )
+
+    const response = await issue()
+
+    expect(response.statusCode).toBe(502)
+    expect(response.body).not.toContain('syt_')
+    expect(logins()).toEqual([])
+    expect((await store.find(ALICE_BOT('helper')))?.supervisionDevices).toEqual(
+      recorded
+    )
+  })
+
   it('works for a suspended bot, which the owner needs it for', async () => {
     await ask('POST', path(ALICE_BOT('helper'), '/agent'), {
       identityReady: true
@@ -1447,11 +1465,8 @@ describe('POST /bots/:userId/supervision', () => {
 
   it('leaves the deletion of the bot as it was: every device goes, the issued ones too', async () => {
     await issue()
-    deps.homeserver.devices.mockResolvedValue([
-      'SUPERVISION',
-      'AGENT',
-      issued()[0] as string
-    ])
+    const [id] = issued() as [string]
+    deps.homeserver.devices.mockResolvedValue(['SUPERVISION', 'AGENT', id])
     log.length = 0
 
     const response = await ask('DELETE', path(ALICE_BOT('helper')))
@@ -1460,7 +1475,7 @@ describe('POST /bots/:userId/supervision', () => {
     expect(log).toEqual([
       `deleteDevice ${ALICE_BOT('helper')} SUPERVISION`,
       `deleteDevice ${ALICE_BOT('helper')} AGENT`,
-      `deleteDevice ${ALICE_BOT('helper')} ${issued()[0] as string}`,
+      `deleteDevice ${ALICE_BOT('helper')} ${id}`,
       `deactivate ${ALICE_BOT('helper')}`
     ])
     expect(await store.find(ALICE_BOT('helper'))).toBeNull()
