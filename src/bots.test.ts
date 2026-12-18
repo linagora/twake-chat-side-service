@@ -1312,3 +1312,157 @@ describe('the state of the bot an agent token records', () => {
     })
   })
 })
+
+describe('POST /bots/:userId/supervision', () => {
+  const issue = (headers = HEADERS) =>
+    ask('POST', path(ALICE_BOT('helper'), '/supervision'), undefined, headers)
+  const logins = () => log.filter(line => line.startsWith('login'))
+  const issued = () => logins().map(line => line.split(' ')[2] as string)
+
+  beforeEach(async () => {
+    await create('helper')
+    log.length = 0
+  })
+
+  it('logs in a new SUPERVISION_ device and hands over its token, as the agent route does', async () => {
+    const response = await issue()
+
+    expect(response.statusCode).toBe(201)
+    expect(response.json()).toEqual({
+      accessToken: expect.stringMatching(/^syt_SUPERVISION_/) as string,
+      deviceId: expect.stringMatching(/^SUPERVISION_[A-Z0-9]{8}$/) as string
+    })
+    const { deviceId } = response.json<{ deviceId: string }>()
+    expect(log).toEqual([`login ${ALICE_BOT('helper')} ${deviceId}`])
+  })
+
+  it('gives another device on each call, and records each one', async () => {
+    const first = await issue()
+    const second = await issue()
+
+    expect(first.json<{ deviceId: string }>().deviceId).not.toBe(
+      second.json<{ deviceId: string }>().deviceId
+    )
+    expect((await store.find(ALICE_BOT('helper')))?.supervisionDevices).toEqual(
+      issued()
+    )
+  })
+
+  it('stores no token', async () => {
+    const response = await issue()
+    expect(response.statusCode).toBe(201)
+    const token = response.json<{ accessToken: string }>().accessToken
+
+    expect(
+      JSON.stringify(
+        await pool`select row_to_json(t) from (select * from bots) t`
+      )
+    ).not.toContain(token)
+  })
+
+  it('deletes the oldest device from the homeserver at the sixth, and never SUPERVISION', async () => {
+    for (let n = 0; n < 5; n++) expect((await issue()).statusCode).toBe(201)
+    expect(log.some(line => line.startsWith('deleteDevice'))).toBe(false)
+    const [oldest, ...rest] = issued()
+
+    expect((await issue()).statusCode).toBe(201)
+
+    expect(log.filter(line => line.startsWith('deleteDevice'))).toEqual([
+      `deleteDevice ${ALICE_BOT('helper')} ${oldest as string}`
+    ])
+    const recorded = (await store.find(ALICE_BOT('helper')))?.supervisionDevices
+    expect(recorded).toEqual([...rest, issued()[5] as string])
+  })
+
+  it('works for a suspended bot, which the owner needs it for', async () => {
+    await ask('POST', path(ALICE_BOT('helper'), '/agent'), {
+      identityReady: true
+    })
+    deps.homeserver.masterKey.mockResolvedValue('OTHER')
+    expect(
+      (
+        await ask('POST', path(ALICE_BOT('helper'), '/agent'), {
+          identityReady: true
+        })
+      ).statusCode
+    ).toBe(409)
+    expect((await store.find(ALICE_BOT('helper')))?.status).toBe('suspended')
+
+    expect((await issue()).statusCode).toBe(201)
+  })
+
+  it('answers the preflight, and 404 when the deployment serves no bots', async () => {
+    const url = path(ALICE_BOT('helper'), '/supervision')
+
+    const preflight = await app().inject({ method: 'OPTIONS', url })
+    const off = await app({ homeserver: null, hsToken: null }).inject({
+      method: 'POST',
+      url,
+      headers: HEADERS
+    })
+
+    expect(preflight.statusCode).toBe(204)
+    expect(preflight.headers['access-control-allow-origin']).toBe('*')
+    expect(off.statusCode).toBe(404)
+  })
+
+  it('refuses a missing or unknown SSO token, and a user the directory does not know', async () => {
+    expect((await issue({ authorization: '' })).statusCode).toBe(401)
+    expect((await issue(as('sso-unknown'))).statusCode).toBe(401)
+    expect((await issue(as('sso-nobody'))).statusCode).toBe(403)
+    expect(log).toEqual([])
+  })
+
+  it('answers 404 M_NOT_FOUND, as for a bot that does not exist, for the bot of someone else, and does nothing', async () => {
+    const theirs = await ask(
+      'POST',
+      path(BOB_BOT('mine'), '/supervision'),
+      undefined,
+      HEADERS
+    )
+    await create('mine', 'Mine', as('sso-bob'))
+    log.length = 0
+
+    const other = await ask('POST', path(BOB_BOT('mine'), '/supervision'))
+
+    expect([other.statusCode, errcode(other)]).toEqual([404, 'M_NOT_FOUND'])
+    expect(other.json()).toEqual(theirs.json())
+    expect(log).toEqual([])
+  })
+
+  it('is limited like the other owner routes', async () => {
+    const limited = {
+      rateLimit: new RateLimit(1)
+    }
+    const call = () =>
+      app(limited).inject({
+        method: 'POST',
+        url: path(ALICE_BOT('helper'), '/supervision'),
+        headers: HEADERS
+      })
+
+    expect((await call()).statusCode).toBe(201)
+    expect((await call()).statusCode).toBe(429)
+  })
+
+  it('leaves the deletion of the bot as it was: every device goes, the issued ones too', async () => {
+    await issue()
+    deps.homeserver.devices.mockResolvedValue([
+      'SUPERVISION',
+      'AGENT',
+      issued()[0] as string
+    ])
+    log.length = 0
+
+    const response = await ask('DELETE', path(ALICE_BOT('helper')))
+
+    expect(response.statusCode).toBe(204)
+    expect(log).toEqual([
+      `deleteDevice ${ALICE_BOT('helper')} SUPERVISION`,
+      `deleteDevice ${ALICE_BOT('helper')} AGENT`,
+      `deleteDevice ${ALICE_BOT('helper')} ${issued()[0] as string}`,
+      `deactivate ${ALICE_BOT('helper')}`
+    ])
+    expect(await store.find(ALICE_BOT('helper'))).toBeNull()
+  })
+})
