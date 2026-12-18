@@ -1,7 +1,8 @@
+import { randomInt } from 'node:crypto'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { RateLimit } from './assistants.ts'
-import type { Bots } from './bots-store.ts'
+import { type Bots, MAX_SUPERVISION_DEVICES } from './bots-store.ts'
 import {
   checkBot,
   deleteBot,
@@ -282,6 +283,28 @@ async function giveAgent(deps: BotsDeps, call: Call): Promise<FastifyReply> {
   return call.reply.code(201).send(await call.homeserver.login(userId, AGENT))
 }
 
+const DEVICE_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+
+/**
+ * A new SUPERVISION_ device, for a browser other than the one that made the bot; it works for a suspended bot too.
+ * The oldest device beyond the limit is deleted from the homeserver before the store forgets it: a device the store
+ * forgot but the homeserver kept would suspend the bot, and a deletion that fails fails the call with the store unchanged.
+ */
+async function giveSupervision(
+  deps: BotsDeps,
+  call: Call
+): Promise<FastifyReply> {
+  const { userId, supervisionDevices } = await ownBot(deps, call)
+  const deviceId = `${SUPERVISION}_${Array.from({ length: 8 }, () => DEVICE_CHARS[randomInt(DEVICE_CHARS.length)]).join('')}`
+  const over = supervisionDevices.length + 1 - MAX_SUPERVISION_DEVICES
+  for (const old of supervisionDevices.slice(0, Math.max(over, 0))) {
+    await call.homeserver.deleteDevice(userId, old)
+  }
+  await deps.bots.addSupervisionDevice(userId, deviceId)
+  const { accessToken } = await call.homeserver.login(userId, deviceId)
+  return call.reply.code(201).send({ accessToken, deviceId })
+}
+
 /** Tries every bot of the owner, logs each failure, and fails only after all were tried. */
 async function deleteAllBots(
   deps: BotsDeps,
@@ -321,6 +344,9 @@ function registerOwnerRoutes(
     return call.reply.code(204).send()
   })
   route('POST', '/bots/:userId/agent', call => giveAgent(deps, call))
+  route('POST', '/bots/:userId/supervision', call =>
+    giveSupervision(deps, call)
+  )
   route('DELETE', '/bots/:userId/agent', async call => {
     const { userId } = await ownBot(deps, call)
     await call.homeserver.deleteDevice(userId, AGENT)
@@ -411,7 +437,7 @@ function registerScopeChanged(app: HttpServer, deps: BotsDeps): void {
 
 /**
  * The bot accounts of the people of this server: `GET`/`POST /bots`, `PUT .../name`,
- * `POST`/`DELETE .../agent` and `DELETE /bots/:userId`, for the owner the Twake SSO
+ * `POST`/`DELETE .../agent`, `POST .../supervision` and `DELETE /bots/:userId`, for the owner the Twake SSO
  * token names, and the hook Synapse calls when an owner is deactivated.
  */
 export function registerBots(app: HttpServer, deps: BotsDeps): void {
@@ -419,6 +445,7 @@ export function registerBots(app: HttpServer, deps: BotsDeps): void {
     '/bots',
     '/bots/:userId/name',
     '/bots/:userId/agent',
+    '/bots/:userId/supervision',
     '/bots/:userId'
   ]) {
     app.options(url, { onSend: cors }, (_request, reply) =>

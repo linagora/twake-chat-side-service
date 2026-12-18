@@ -342,4 +342,67 @@ describe('Bots supervision', () => {
     await bots.snapshot(HELPER, EXPECTED)
     expect((await bots.find(HELPER))?.expected).toEqual(EXPECTED)
   })
+
+  describe('supervision devices issued from other browsers', () => {
+    const device = (n: number) => `SUPERVISION_${String(n).padStart(8, '0')}`
+
+    beforeEach(async () => {
+      await bots.add(bot(ALICE, 'helper'), 5)
+    })
+
+    it('has none on a new bot, watched or not', async () => {
+      expect((await bots.find(HELPER))?.supervisionDevices).toEqual([])
+      await bots.snapshot(HELPER, EXPECTED)
+      expect((await bots.watched())[0]?.supervisionDevices).toEqual([])
+    })
+
+    it('records the devices in order, dropping none up to five', async () => {
+      for (let n = 1; n <= 5; n++) {
+        expect(await bots.addSupervisionDevice(HELPER, device(n))).toEqual([])
+      }
+
+      expect((await bots.find(HELPER))?.supervisionDevices).toEqual(
+        [1, 2, 3, 4, 5].map(device)
+      )
+    })
+
+    it('returns the oldest device to drop, and forgets it, when a sixth is recorded', async () => {
+      for (let n = 1; n <= 5; n++) {
+        await bots.addSupervisionDevice(HELPER, device(n))
+      }
+
+      expect(await bots.addSupervisionDevice(HELPER, device(6))).toEqual([
+        device(1)
+      ])
+
+      expect((await bots.find(HELPER))?.supervisionDevices).toEqual(
+        [2, 3, 4, 5, 6].map(device)
+      )
+    })
+
+    it('keeps the devices of each bot apart', async () => {
+      const other = '@bot.alice.other:example.org'
+      await bots.add(bot(ALICE, 'other'), 5)
+
+      await bots.addSupervisionDevice(HELPER, device(1))
+
+      expect((await bots.find(other))?.supervisionDevices).toEqual([])
+    })
+
+    it('keeps them across a new agent token', async () => {
+      await bots.addSupervisionDevice(HELPER, device(1))
+
+      await bots.snapshot(HELPER, EXPECTED)
+
+      expect((await bots.find(HELPER))?.supervisionDevices).toEqual([device(1)])
+    })
+
+    it('migrates a table made before them, with no device', async () => {
+      await pool`alter table bots drop column if exists supervision_devices`
+
+      await bots.migrate()
+
+      expect((await bots.find(HELPER))?.supervisionDevices).toEqual([])
+    })
+  })
 })

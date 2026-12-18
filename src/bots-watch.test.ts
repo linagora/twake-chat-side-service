@@ -662,3 +662,70 @@ describe('watchBots, the rooms the owners limited the bots to', () => {
     expect(warn.mock.calls.some(([fields]) => 'err' in fields)).toBe(true)
   })
 })
+
+describe('checkBot, supervision devices issued from other browsers', () => {
+  const ISSUED = 'SUPERVISION_AB12CD34'
+  const HIDDEN = 'SUPERVISION_ZZ99ZZ99'
+
+  it('takes a recorded one for a known device, and leaves the bot active', async () => {
+    const hs = homeserver()
+    const bot = await watchedBot()
+    await store.addSupervisionDevice(HELPER, ISSUED)
+    hs.devices.mockResolvedValue(['SUPERVISION', 'AGENT', ISSUED])
+
+    const reason = await checkBot(
+      { bots: store, homeserver: hs },
+      (await store.find(bot.userId)) as NonNullable<typeof bot>
+    )
+
+    expect(reason).toBeNull()
+    expect(deleted).toEqual([])
+    expect((await store.find(HELPER))?.status).toBe('active')
+  })
+
+  it('suspends for a device under that prefix the store did not record, and deletes it', async () => {
+    const hs = homeserver()
+    hs.devices.mockResolvedValue(['SUPERVISION', 'AGENT', HIDDEN])
+
+    const reason = await checkBot(
+      { bots: store, homeserver: hs },
+      await watchedBot()
+    )
+
+    expect(reason).toBe('unknown_device')
+    expect(deleted.sort()).toEqual([`${HELPER} AGENT`, `${HELPER} ${HIDDEN}`])
+  })
+
+  it('keeps a recorded one when it suspends, deleting the agent and the others', async () => {
+    const hs = homeserver()
+    const bot = await watchedBot()
+    await store.addSupervisionDevice(HELPER, ISSUED)
+    hs.devices.mockResolvedValue(['SUPERVISION', 'AGENT', ISSUED, 'EVIL'])
+
+    const reason = await checkBot(
+      { bots: store, homeserver: hs },
+      (await store.find(bot.userId)) as NonNullable<typeof bot>
+    )
+
+    expect(reason).toBe('unknown_device')
+    expect(deleted.sort()).toEqual([`${HELPER} AGENT`, `${HELPER} EVIL`])
+  })
+
+  it('keeps a recorded one of a bot already suspended', async () => {
+    const hs = homeserver()
+    hs.devices.mockResolvedValue(['SUPERVISION', 'EVIL'])
+    await checkBot({ bots: store, homeserver: hs }, await watchedBot())
+    await store.addSupervisionDevice(HELPER, ISSUED)
+    const suspended = await store.find(HELPER)
+    const again = homeserver()
+    again.devices.mockResolvedValue(['SUPERVISION', ISSUED, 'AGENT'])
+    deleted = []
+
+    await checkBot(
+      { bots: store, homeserver: again },
+      suspended as NonNullable<typeof suspended>
+    )
+
+    expect(deleted).toEqual([`${HELPER} AGENT`])
+  })
+})

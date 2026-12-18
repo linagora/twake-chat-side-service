@@ -17,6 +17,11 @@ the recorded AGENT (`unknown_device`) suspends the bot, deleting its AGENT and
 unknown devices. `GET /bots` then lists it with `status: "suspended"` and
 `suspendedReason`; a new AGENT token, once it is ready again, reactivates it.
 
+`POST /bots/<userId>/supervision` logs in one more SUPERVISION_ device for
+another browser of the owner and answers its token, even for a suspended bot.
+The service records up to 5 of them per bot (the oldest is deleted from the
+homeserver, then forgotten) and the pass takes them for known devices.
+
 An owner can limit a bot to some rooms. The Synapse module sends the rooms of
 each bot (`POST /_twake/bots/scope-changed`, with the `hs_token`); the service
 stores them and makes the bot leave every room it is in outside them, as the

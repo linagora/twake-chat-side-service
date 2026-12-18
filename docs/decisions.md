@@ -24,3 +24,11 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Clément Guyon, Claude Code session, 2026-12-17.
 - Why: Synapse has no private API to evict a member from the module, while the application service may act as its bot with the Matrix API alone; D956 of twake-space-chat.
 - Scope: the side service (bots store, hook, pass) and the Synapse module of the bots; no new variable.
+
+## 2026-12-18, [Architecture] An owner pins a bot's supervision from any browser
+
+- Decision: `POST /bots/<userId>/supervision` logs in a new `SUPERVISION_` device for the owner, who may call it from any browser, also for a suspended bot; the store keeps the last 5 ids per bot and the watch takes them for known devices. The oldest is deleted from the homeserver before it is forgotten.
+- Decided by: Clément Guyon, Claude Code session, 2026-12-18.
+- Why: the SUPERVISION token was given once, at creation, to one browser; D958 of twake-space-chat needs it from any other. A device the store forgot but the homeserver kept would suspend the bot, hence the deletion first.
+- Risk: up to 5 extra supervision devices per bot, all issued by the side service to the SSO owner. Two simultaneous calls may leave an unrecorded device, so the watch suspends the bot until a new token.
+- Scope: the bots routes, store and pass of the side service; no new variable.

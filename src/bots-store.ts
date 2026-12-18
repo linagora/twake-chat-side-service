@@ -22,10 +22,15 @@ export interface WatchedBot extends Bot {
   expected: Expected | null
   /** The rooms the owner limits the bot to, null for no limit. */
   scope: string[] | null
+  /** The SUPERVISION_ devices the owner had issued from other browsers, oldest first. */
+  supervisionDevices: string[]
 }
 
+export const MAX_SUPERVISION_DEVICES = 5
+
 const WATCHED = `user_id as "userId", owner, name, status,
-  suspended_reason as "suspendedReason", expected, scope`
+  suspended_reason as "suspendedReason", expected, scope,
+  supervision_devices as "supervisionDevices"`
 
 /** The bot accounts and who owns them, shared by every replica. */
 export class Bots {
@@ -49,7 +54,8 @@ export class Bots {
         add column if not exists status text not null default 'active',
         add column if not exists suspended_reason text,
         add column if not exists expected jsonb,
-        add column if not exists scope jsonb`
+        add column if not exists scope jsonb,
+        add column if not exists supervision_devices jsonb not null default '[]'`
       await sql`create index if not exists bots_owner on bots (owner)`
       await sql`create table if not exists bots_control (
         only_row boolean primary key default true check (only_row),
@@ -131,6 +137,25 @@ export class Bots {
     await this.#sql`update bots
       set scope = ${rooms === null ? null : this.#sql.json(rooms)}
       where user_id = ${userId}`
+  }
+
+  /** Records an issued supervision device; the ids beyond `MAX_SUPERVISION_DEVICES` are forgotten, oldest first, and returned. */
+  async addSupervisionDevice(
+    userId: string,
+    deviceId: string
+  ): Promise<string[]> {
+    return this.#sql.begin(async sql => {
+      const [row] = await sql<{ devices: string[] }[]>`
+        select supervision_devices as devices from bots
+        where user_id = ${userId} for update`
+      if (!row) return []
+      const all = [...row.devices, deviceId]
+      const dropped = all.slice(0, -MAX_SUPERVISION_DEVICES)
+      await sql`update bots
+        set supervision_devices = ${sql.json(all.slice(dropped.length))}
+        where user_id = ${userId}`
+      return dropped
+    })
   }
 
   /** Records the state the bot must keep; a new one ends a suspension. */
