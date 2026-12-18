@@ -61,7 +61,7 @@ override must keep the `--import`, or Sentry gets nothing.
   [Assistants](#assistants)). The service checks the token with Synapse before
   that limit: set a limit per IP at the ingress too.
 - `GET`/`POST /bots`, `PUT /bots/<userId>/name`, `POST`/`DELETE
-  /bots/<userId>/agent`, `DELETE /bots/<userId>`: the bot accounts of a person,
+  /bots/<userId>/agent`, `POST /bots/<userId>/supervision`, `DELETE /bots/<userId>`: the bot accounts of a person,
   with their Twake SSO access token (see [Bots](#bots)), with the same rate
   limit as the assistants, and a limit per address before the SSO is asked. Served with the `BOTS_*` variables only, else 404.
 - `POST /_twake/bots/owner-deactivated`: sent by the Synapse module of the bots
@@ -483,6 +483,12 @@ missing backup (`backup_changed`) or a device that is neither SUPERVISION nor
 the recorded AGENT (`unknown_device`) suspends the bot, deleting its AGENT and
 unknown devices. `GET /bots` then lists it with `status: "suspended"` and
 `suspendedReason`; a new AGENT token, once it is ready again, reactivates it.
+
+`POST /bots/<userId>/supervision` logs in a new `SUPERVISION_` + 8 characters
+device and answers 201 `{ accessToken, deviceId }`; no token is stored. At most
+5 such devices are recorded per bot: from the sixth, the oldest is deleted from
+the homeserver, then forgotten (a failed deletion fails the call, 502). The
+pass takes a recorded one for a known device, also on a suspended bot.
 
 `POST /bots/<userId>/agent` checks the bot the same way first, and answers 409:
 

@@ -30,6 +30,7 @@ export interface WatchDeps {
 
 function driftOf(
   expected: Expected,
+  supervisionDevices: string[],
   seen: {
     devices: string[]
     backupVersion: string | null
@@ -39,7 +40,10 @@ function driftOf(
   if (seen.masterKey !== expected.masterKey) return 'identity_changed'
   if (seen.backupVersion !== expected.backupVersion) return 'backup_changed'
   const unknown = seen.devices.some(
-    id => id !== SUPERVISION && id !== expected.agentDeviceId
+    id =>
+      id !== SUPERVISION &&
+      id !== expected.agentDeviceId &&
+      !supervisionDevices.includes(id)
   )
   return unknown ? 'unknown_device' : null
 }
@@ -56,7 +60,7 @@ export async function checkBot(
   const { expected } = bot
   if (!expected) return null
   if (bot.status === 'suspended') {
-    await dropDevices(homeserver, bot.userId)
+    await dropDevices(homeserver, bot)
     return null
   }
   const [devices, backupVersion, masterKey] = await Promise.all([
@@ -64,21 +68,27 @@ export async function checkBot(
     homeserver.backupVersion(bot.userId),
     homeserver.masterKey(bot.userId)
   ])
-  const reason = driftOf(expected, { devices, backupVersion, masterKey })
+  const reason = driftOf(expected, bot.supervisionDevices, {
+    devices,
+    backupVersion,
+    masterKey
+  })
   if (!reason) return null
   if (!(await bots.suspend(bot.userId, reason, expected))) return null
-  await dropDevices(homeserver, bot.userId, devices)
+  await dropDevices(homeserver, bot, devices)
   return reason
 }
 
-/** Every device but SUPERVISION; a suspended bot is watched on so that a failed deletion is tried again. */
+/** Every device but SUPERVISION and the recorded ones; a suspended bot is watched on so that a failed deletion is tried again. */
 async function dropDevices(
   homeserver: Pick<BotsHomeserver, 'devices' | 'deleteDevice'>,
-  userId: string,
+  { userId, supervisionDevices }: WatchedBot,
   known?: string[]
 ): Promise<void> {
   for (const id of known ?? (await homeserver.devices(userId))) {
-    if (id !== SUPERVISION) await homeserver.deleteDevice(userId, id)
+    if (id !== SUPERVISION && !supervisionDevices.includes(id)) {
+      await homeserver.deleteDevice(userId, id)
+    }
   }
 }
 
