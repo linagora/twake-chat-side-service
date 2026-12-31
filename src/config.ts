@@ -44,6 +44,7 @@ const configSchema = z
     AMQP_URL: url(/^amqps?$/).optional(),
     HS_TOKEN: z.string().min(1).optional(),
     ACTIVITY_EXCHANGE: z.string().min(1).default('activity'),
+    ACTIVITY_ORGANIZATION: z.string().min(1).optional(),
     BILLING_AMQP_URL: url(/^amqps?$/).optional(),
     ASSISTANTS_URL: url(/^https?$/).optional(),
     ASSISTANTS_TOKEN_URL: url(/^https?$/).optional(),
@@ -79,6 +80,11 @@ const configSchema = z
   .refine(env => !env.HS_TOKEN || env.AMQP_URL, {
     path: ['AMQP_URL'],
     message: 'required with HS_TOKEN'
+  })
+  // Without it every entry has no organization, and none would be told
+  .refine(env => !env.ACTIVITY_ORGANIZATION || env.LDAP_ORG_ATTRIBUTE, {
+    path: ['LDAP_ORG_ATTRIBUTE'],
+    message: 'required with ACTIVITY_ORGANIZATION'
   })
   // With mail, a username equal to another person's email local part would own that person's bots
   .refine(

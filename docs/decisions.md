@@ -32,3 +32,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Why: the SUPERVISION token was given once, at creation, to one browser; D958 of twake-space-chat needs it from any other. A device the store forgot but the homeserver kept would suspend the bot, hence the deletion first.
 - Risk: up to 5 extra supervision devices per bot, all issued by the side service to the SSO owner. Two simultaneous calls may leave an unrecorded device, so the watch suspends the bot until a new token.
 - Scope: the bots routes, store and pass of the side service; no new variable.
+
+## 2026-12-31, [Architecture] The activity tells the people of the homeserver's organization only
+
+- Decision: with `ACTIVITY_ORGANIZATION`, the activity tells and names the people whose directory entry holds that organization only; without it, the people without an organization only. An entry without the attribute, or of another organization, is skipped with a warning that names no one.
+- Decided by: Claude Code orchestrator session, to be confirmed by Crash-- (CTO), 2026-12-31.
+- Why: each organization has its own homeserver and side service; a subscriber must only get the events of their own organization, whatever a directory entry says.
+- Scope: the activity of the side service and its deployment (`ACTIVITY_ORGANIZATION`, set by the control plane of the tenants).

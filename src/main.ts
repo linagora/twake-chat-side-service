@@ -124,7 +124,9 @@ if (config.HS_TOKEN && broker) {
       serverName: config.MATRIX_SERVER_NAME,
       homeserver,
       directory,
-      publisher: publisherOn(broker, config.ACTIVITY_EXCHANGE)
+      organization: config.ACTIVITY_ORGANIZATION ?? null,
+      publisher: publisherOn(broker, config.ACTIVITY_EXCHANGE),
+      logger
     })
   })
 }
