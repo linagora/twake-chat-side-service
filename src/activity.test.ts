@@ -69,6 +69,8 @@ function fakes() {
         ) => Promise<void>
       >(() => Promise.resolve())
     },
+    organization: null as string | null,
+    logger: { warn: vi.fn() },
     now: () => now
   } satisfies ActivityDeps
 }
@@ -302,14 +304,57 @@ describe('ChatActivity', () => {
     ])
   })
 
-  it('publishes one event per organization', async () => {
-    orgs = { alice: 'acme', bob: 'globex' }
+  describe('of an organization', () => {
+    beforeEach(() => {
+      deps.organization = 'acme'
+      activity = new ChatActivity(deps)
+    })
 
-    expect(await activity.publish(text())).toBe(2)
-    expect(published().map(({ event }) => event.twakeorg)).toEqual([
-      'acme',
-      'globex'
-    ])
+    it('tells its people, in its organization', async () => {
+      orgs = { alice: 'acme', bob: 'acme' }
+
+      expect(await activity.publish(text())).toBe(1)
+      expect(published()[0]?.event).toMatchObject({
+        twakeorg: 'acme',
+        twakeactorid: UUIDS.alice,
+        data: { recipients: [{ uuid: UUIDS.bob, reason: 'direct' }] }
+      })
+    })
+
+    it.each([
+      ['of another organization', 'globex'],
+      ['without an organization', null]
+    ])('tells no entry %s, and logs no one', async (_name, org) => {
+      orgs = { alice: 'acme', bob: org }
+
+      await activity.publish(text())
+
+      expect(published().map(({ event }) => event.twakeorg)).toEqual(['acme'])
+      expect(published()[0]?.event.data).toMatchObject({ recipients: [] })
+      expect(deps.logger.warn).toHaveBeenCalledOnce()
+      expect(JSON.stringify(deps.logger.warn.mock.calls)).not.toMatch(
+        /bob|globex/
+      )
+    })
+
+    it('names no actor of another organization', async () => {
+      orgs = { alice: 'globex', bob: 'acme' }
+
+      await activity.publish(text())
+
+      expect(published()).toHaveLength(1)
+      expect(published()[0]?.event).not.toHaveProperty('twakeactorid')
+      expect(published()[0]?.event).toMatchObject({ twakeorg: 'acme' })
+    })
+  })
+
+  it('tells no entry of an organization, on a homeserver without one', async () => {
+    orgs = { bob: 'acme' }
+
+    await activity.publish(text())
+
+    expect(published().map(({ event }) => event.twakeorg)).toEqual([undefined])
+    expect(published()[0]?.event.data).toMatchObject({ recipients: [] })
   })
 
   it('skips a person the directory does not know', async () => {
@@ -402,19 +447,21 @@ describe('ChatActivity', () => {
     expect(await activity.publish(text({ event_id: '$third' }))).toBe(0)
   })
 
-  it('tells the actor of a mention to people of their organization', async () => {
+  it('tells the actor of a mention to the mentioned people', async () => {
+    deps.organization = 'acme'
+    activity = new ChatActivity(deps)
     direct = {}
     orgs = { alice: 'acme', bob: 'acme', carol: 'globex' }
     members = { [ROOM]: [ALICE, BOB, CAROL] }
 
     await activity.publish(mentioning(BOB, CAROL))
 
-    expect(
-      published().map(({ event }) => [event.twakeorg, event.twakeactorid])
-    ).toEqual([
-      ['acme', UUIDS.alice],
-      ['globex', UUIDS.alice]
-    ])
+    expect(published()).toHaveLength(1)
+    expect(published()[0]?.event).toMatchObject({
+      twakeorg: 'acme',
+      twakeactorid: UUIDS.alice,
+      data: { recipients: [{ uuid: UUIDS.bob, reason: 'mentioned' }] }
+    })
   })
 
   it('reads m.direct again after a minute', async () => {

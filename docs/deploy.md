@@ -140,6 +140,11 @@ All required unless a default is given.
 - `MEET_DELIVERIES_SECRET` (optional, secret): the shared secret Meet sends to
   `POST /meet/deliveries`. Without it, that route answers 404.
 - `ACTIVITY_EXCHANGE`: the exchange of the activity, `activity` by default.
+- `ACTIVITY_ORGANIZATION` (optional): the organization of the homeserver, the
+  only one whose people the [activity](#activity) tells. It needs
+  `LDAP_ORG_ATTRIBUTE`. Unset, the activity tells the people without an
+  organization only: with `LDAP_ORG_ATTRIBUTE`, an entry that holds an
+  organization is no longer told.
 - `BILLING_AMQP_URL` (optional, secret): the RabbitMQ of the Cloudery. With
   it, the Scribe follows the plan of each user; without it, every user gets
   the Scribe (see [Scribe](#scribe)).
@@ -395,11 +400,14 @@ as the triggers of n8n.
   cannot read, is no recipient: without any, nothing is published, and no
   error says so.
 - An event belongs to one organization (`LDAP_ORG_ATTRIBUTE`, none for the
-  people without one): people of several organizations get one event each
-  organization, as the gateway only matches a subscription of the organization
-  of the event. The attribute must hold, in a single value, what the SSO puts
-  in the `org_id` claim the gateway reads. Otherwise the events match no
-  subscription, and no error says so.
+  people without one), as the gateway only matches a subscription of the
+  organization of the event. The attribute must hold, in a single value, what
+  the SSO puts in the `org_id` claim the gateway reads. Otherwise the events
+  match no subscription, and no error says so.
+- The service tells the people of the organization of its homeserver only,
+  `ACTIVITY_ORGANIZATION`, and without it the people without an organization
+  only. Anyone else is no recipient, nor named as the sender, and the service
+  logs a warning that names no one.
 - The gateway also delivers an event to its sender: a subscriber tells a
   mention it made by `twakeactorid`.
 - Not published: an encrypted message (the service cannot tell a message from

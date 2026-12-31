@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { Logger } from 'pino'
 import { z } from 'zod'
 import type { Publisher } from './broker.ts'
 import type { Directory } from './directory.ts'
@@ -71,8 +72,14 @@ export interface ActivityDeps {
   serverName: string
   homeserver: Pick<Homeserver, 'directRooms' | 'joinedMembers'>
   directory: Pick<Directory, 'entry'>
+  /**
+   * The organization of the homeserver: only its people are told, and null for the people
+   * without one. Anyone else, such as an entry stamped with another organization, is not.
+   */
+  organization: string | null
   /** The `activity` exchange. */
   publisher: Publisher
+  logger: Pick<Logger, 'warn'>
   now?: () => number
 }
 
@@ -340,17 +347,27 @@ export class ChatActivity {
     return people
   }
 
-  /** Null for a user of another homeserver, or one the directory does not know, such as a bot. */
+  /**
+   * Null for a user of another homeserver, one the directory does not know, such as a bot,
+   * or one outside the organization of the homeserver.
+   */
   async #personOf(userId: string): Promise<Person | null> {
     if (!this.#isLocal(userId)) return null
     const localpart = userId.slice(1, userId.indexOf(':'))
     const known = this.#people.get(localpart)
     if (known !== undefined) return known
     const entry = await this.#deps.directory.entry(localpart)
-    const person =
+    let person: Person | null =
       entry.actorId === null
         ? null
         : { uuid: entry.actorId.toLowerCase(), org: entry.org }
+    if (person !== null && person.org !== this.#deps.organization) {
+      // No localpart nor organization: either names a person
+      this.#deps.logger.warn(
+        'activity: a directory entry of another organization is not told'
+      )
+      person = null
+    }
     this.#people.set(localpart, person)
 
     return person

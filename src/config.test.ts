@@ -75,6 +75,19 @@ describe('loadConfig', () => {
     )
   })
 
+  it('tells the people of one organization with the attribute that names it only', () => {
+    expect(
+      loadConfig({
+        ...REQUIRED,
+        ACTIVITY_ORGANIZATION: 'acme',
+        LDAP_ORG_ATTRIBUTE: 'twakeOrganizationId'
+      })
+    ).toMatchObject({ ACTIVITY_ORGANIZATION: 'acme' })
+    expect(() =>
+      loadConfig({ ...REQUIRED, ACTIVITY_ORGANIZATION: 'acme' })
+    ).toThrow('LDAP_ORG_ATTRIBUTE: required with ACTIVITY_ORGANIZATION')
+  })
+
   it('takes an empty variable as unset', () => {
     expect(loadConfig({ ...REQUIRED, HTTP_PORT: '' }).HTTP_PORT).toBe(8080)
   })
