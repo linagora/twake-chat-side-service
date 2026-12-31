@@ -29,7 +29,7 @@
     "markdown-it": "^15.0.3",
     "pino": "^10.4.0",
     "postgres": "^3.4.9",
-    "sanitize-html": "^2.18.1",
+    "sanitize-html": "^2.19.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
