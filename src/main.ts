@@ -9,7 +9,7 @@ import { registerBots } from './bots.ts'
 import { BotsHomeserver } from './bots-homeserver.ts'
 import { Bots } from './bots-store.ts'
 import { watchBots } from './bots-watch.ts'
-import { amqpClient, publisherOn } from './broker.ts'
+import { amqpClient, brokerUserOf, publisherOn } from './broker.ts'
 import { CallRooms } from './call-rooms.ts'
 import { loadConfig } from './config.ts'
 import { Directory } from './directory.ts'
@@ -97,6 +97,7 @@ const broker = config.AMQP_URL
       logger.child({}, { level: logger.levelVal > 40 ? logger.level : 'warn' })
     )
   : null
+const brokerUser = config.AMQP_URL ? brokerUserOf(config.AMQP_URL) : null
 registerSfuGet(server, {
   serverName: config.MATRIX_SERVER_NAME,
   openId,
@@ -113,7 +114,9 @@ registerSfuGet(server, {
 registerAnalytics(server, {
   serverName: config.MATRIX_SERVER_NAME,
   openId,
-  publisher: broker ? publisherOn(broker, ANALYTICS_EXCHANGE) : null,
+  publisher: broker
+    ? publisherOn(broker, ANALYTICS_EXCHANGE, brokerUser)
+    : null,
   rateLimit: new RateLimit(config.ANALYTICS_BATCHES_PER_MINUTE),
   serverStatsToken: config.SERVER_STATS_TOKEN
 })
@@ -124,7 +127,7 @@ if (config.HS_TOKEN && broker) {
       serverName: config.MATRIX_SERVER_NAME,
       homeserver,
       directory,
-      publisher: publisherOn(broker, config.ACTIVITY_EXCHANGE)
+      publisher: publisherOn(broker, config.ACTIVITY_EXCHANGE, brokerUser)
     })
   })
 }

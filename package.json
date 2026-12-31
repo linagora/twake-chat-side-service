@@ -20,7 +20,7 @@
     "start": "node --import ./dist/instrument.js dist/main.js"
   },
   "dependencies": {
-    "@linagora/rabbitmq-client": "^0.7.2",
+    "@linagora/rabbitmq-client": "^0.8.0",
     "@linagora/twake-css": "^1.0.0",
     "@linagora/twake-node-telemetry": "^1.2.0",
     "@sentry/node": "^11.10.0",

@@ -133,7 +133,8 @@ All required unless a default is given.
   and the bots refuse it (see [Bots](#bots)).
 - `AMQP_URL` (optional, secret): the RabbitMQ of the platform, for
   example `amqp://user:secret@rabbitmq:5672`. Without it, the analytics route
-  answers 202 and publishes nothing.
+  answers 202 and publishes nothing. Each message carries its user as the
+  AMQP `user-id`, which the broker checks.
 - `HS_TOKEN` (optional, secret): the `hs_token` of the registration, to receive
   the events of Synapse and publish the [activity](#activity). It needs
   `AMQP_URL`. Without it, the transactions route answers 404.
